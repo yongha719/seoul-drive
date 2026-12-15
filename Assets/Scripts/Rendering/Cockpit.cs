@@ -19,9 +19,11 @@ namespace SeoulDrive
         readonly MeshRenderer[] arrows = new MeshRenderer[2];
         readonly MeshRenderer[] blind = new MeshRenderer[2];
 
-        public Cockpit(Transform car, Surfaces mats, Lettering text, RearView[] mirrors)
+        internal Cockpit(
+            Transform car, Surfaces mats, Lettering text, RearView[] mirrors, ChartDisplay map)
         {
             this.mats = mats;
+            navigationMap = map;
             letters = text;
             cabin = new GameObject("운전석").transform;
             cabin.SetParent(car, false);
@@ -33,7 +35,7 @@ namespace SeoulDrive
             dark = mats.Lit(0x0f1116, .29f);
             piano = mats.Lit(0x16191f, .71f, .18f);
             bright = mats.Glow(0xb6d6e1, .71f);
-            ridge = mats.Glow(0x4b94ac, .52f);
+            ridge = mats.Glow(0x67bcbf, .6f);
 
             Hood(car);
             Dashboard();
@@ -48,12 +50,17 @@ namespace SeoulDrive
 
             shell.Finish("대시보드", cabin, true, layer: Inside);
             wheel = controls.Finish("스티어링 휠", cabin, true, layer: Inside).transform;
-            wheel.localPosition = new Vector3(Driver, .823f, .437f);
+            wheel.localPosition = new Vector3(Driver, .857f, .447f);
 
             foreach (var mesh in car.GetComponentsInChildren<MeshRenderer>())
             {
                 mesh.motionVectorGenerationMode = MotionVectorGenerationMode.Object;
             }
+        }
+
+        internal ReverseDisplay InstallCamera(Transform body)
+        {
+            return new ReverseDisplay(body, cabin, mats, letters);
         }
 
         public void UpdateAt(DriverPose driver, bool visible)
@@ -82,15 +89,15 @@ namespace SeoulDrive
         void Hood(Transform car)
         {
             var builder = new Geometry();
-            var paint = mats.Lit(0xe4e5e4, .67f, .31f);
+            var paint = mats.Lit(0xb7c0c8, .76f, .41f);
 
             Vector3 Point(float x, float z)
             {
                 float t = Mathf.Abs(x);
-                float ridgeHeight = .022f * Mathf.Exp(-Mathf.Pow((t - .705f) * 12, 2));
-                float y = .897f - .042f * t * t + ridgeHeight - Mathf.Pow(z - 1, 2) * .075f;
+                float ridgeHeight = .029f * Mathf.Exp(-Mathf.Pow((t - .662f) * 13, 2));
+                float y = .884f - .051f * t * t + ridgeHeight - Mathf.Pow(z - 1, 2) * .103f;
 
-                return new Vector3(x, y, z);
+                return new Vector3(x, y, z + t * t * .035f);
             }
 
             for (int i = 0; i < 48; i++)
@@ -102,12 +109,34 @@ namespace SeoulDrive
                 {
                     float z = 1.052f + j * .122f;
                     float end = z + .122f;
+                    Vector3 Normal(float x, float depth)
+                    {
+                        var along = Point(x, depth + .002f) - Point(x, depth - .002f);
+                        var across = Point(x + .002f, depth) - Point(x - .002f, depth);
+
+                        return Vector3.Cross(along, across).normalized;
+                    }
+
                     var p = Point(a, z);
                     var q = Point(a, end);
                     var r = Point(b, end);
                     var s = Point(b, z);
 
-                    builder.Quad(paint, p, q, r, s, Vector3.Cross(q - p, s - p).normalized);
+                    builder.Curved(
+                        paint, p, q, r, s,
+                        Normal(a, z), Normal(a, end), Normal(b, end), Normal(b, z)
+                    );
+                }
+            }
+
+            foreach (int sign in new[] { -1, 1 })
+            {
+                for (int i = 0; i < 20; i++)
+                {
+                    float z = 1.079f + i * .055f;
+                    float x = sign * (.727f - .0037f * i);
+
+                    builder.Beam(plastic, Point(x, z), Point(x - sign * .0037f, z + .055f), .0034f, .003f);
                 }
             }
 
@@ -121,7 +150,7 @@ namespace SeoulDrive
                 new Vector2(.524f, .378f), new Vector2(.697f, .493f),
                 new Vector2(.725f, .584f), new Vector2(.741f, .644f),
                 new Vector2(.745f, .692f), new Vector2(.756f, .719f),
-                new Vector2(.784f, .728f), new Vector2(.804f, .735f),
+                new Vector2(.762f, .728f), new Vector2(.804f, .735f),
                 new Vector2(.834f, .754f), new Vector2(.856f, .792f),
                 new Vector2(.874f, .932f), new Vector2(.877f, 1.066f),
                 new Vector2(.869f, 1.169f)
@@ -165,23 +194,14 @@ namespace SeoulDrive
             }
 
             shell.Box(plastic, new Vector3(0, .398f, .811f), new Vector3(1.76f, .474f, .466f));
-            shell.Box(dark, new Vector3(0, .861f, 1.174f), new Vector3(1.783f, .055f, .145f));
+            shell.Box(dark, new Vector3(0, .851f, 1.108f), new Vector3(1.78f, .08f, .185f));
 
             foreach (int side in new[] { -1, 1 })
             {
                 Vector3 vent = new Vector3(side * .762f, .779f, .651f);
                 Vector3 edge = right * (.844f * side);
 
-                shell.Box(chrome, vent, new Vector3(.148f, .089f, .07f));
-                shell.Box(dark, vent + back * .004f, new Vector3(.138f, .08f, .074f));
-
-                for (int i = 0; i < 6; i++)
-                {
-                    shell.Box(grain, vent + back * .042f + up * (.031f - i * .012f),
-                        new Vector3(.136f, .004f, .014f));
-                }
-
-                shell.Box(chrome, vent + back * .05f, new Vector3(.033f, .008f, .012f));
+                SideVent(vent, side);
                 shell.Box(plastic, edge + up * .51f, new Vector3(.141f, .744f, 2.55f));
                 shell.Box(leather, edge + up * .874f, new Vector3(.152f, .048f, 2.55f));
                 shell.Box(chrome, edge + up * .729f, new Vector3(.154f, .024f, 2.55f));
@@ -242,16 +262,17 @@ namespace SeoulDrive
             float height = central ? .077f : .106f;
             var rotation = Quaternion.Euler(central ? -12 : 0, central ? 14 : side * 13, 0);
             Vector3 x = rotation * right;
-            Vector3 y = rotation * up;
             Vector3 normal = rotation * back;
             Vector3 screen = position + normal * .015f;
 
             view.Face = mats.WithMap(view.Texture, emissive: true);
-            shell.Box(plastic, position, new Vector3(width + .019f, height + .018f, .028f), rotation);
-            shell.Box(dark, position + normal * .012f, new Vector3(width + .005f, height + .006f, .005f), rotation);
+            float radius = central ? .017f : .031f;
+
+            Trim(plastic, position - normal * .008f, width + .023f, height + .024f, radius, .04f, rotation);
+            Trim(piano, position + normal * .01f, width + .012f, height + .011f, radius, .01f, rotation);
 
             // Horizontally reversed UVs so a car behind the driver's left shoulder stays on the left.
-            shell.Panel(view.Face, screen + normal * .001f, -x * width, y * height, normal);
+            Trim(view.Face, screen + normal * .001f, width, height, radius * .8f, 0, rotation, mirror: true);
 
             if (central)
             {
@@ -272,8 +293,18 @@ namespace SeoulDrive
 
         void SteeringWheel()
         {
-            controls.Ring(leather, zero, forward, .175f, .0195f, 96, 18);
+            controls.Ring(leather, zero, forward, .175f, .0188f, 96, 18);
             controls.Ring(grain, forward * .001f, forward, .156f, .0017f, 90, 6);
+
+            for (int j = 0; j < 116; j++)
+            {
+                float a = 2 * Mathf.PI * j / 116;
+                float b = a + .018f;
+                var start = new Vector3(Mathf.Cos(a) * .1585f, Mathf.Sin(a) * .1585f, -.0112f);
+                var end = new Vector3(Mathf.Cos(b) * .166f, Mathf.Sin(b) * .166f, -.0176f);
+
+                controls.Beam(seam, start, end, .00085f, .00081f);
+            }
             controls.Ring(seam, back * .003f, forward, .156f, .00083f, 110, 5);
             controls.Ring(plastic, zero, forward, .173f, .0235f, 19, 14, 151, 52);
             controls.Ring(plastic, zero, forward, .173f, .0235f, 19, 14, -23, 52);
@@ -299,18 +330,18 @@ namespace SeoulDrive
                     controls.Box(bright, key + back * .003f, new Vector3(.009f, .0013f, .001f));
                 }
 
-                shell.Beam(plastic, new Vector3(Driver, .831f, .552f),
+                shell.Beam(plastic, new Vector3(Driver, .848f, .552f),
                     new Vector3(Driver + side * .185f, .858f, .526f), .021f, .02f);
                 shell.Tube(grain, new Vector3(Driver + side * .133f, .849f, .535f),
                     new Vector3(Driver + side * .2f, .858f, .525f), .016f, 12);
             }
 
             controls.Tube(plastic, forward * .123f, zero, .048f, 32, .066f);
-            controls.Tube(leather, forward * .012f, back * .03f, .084f, 48, .075f);
-            controls.Tube(grain, back * .029f, back * .036f, .075f, 48, .068f);
-            controls.Ring(chrome, back * .039f, forward, .023f, .002f, 36);
-            controls.Disk(piano, back * .038f, back, .022f);
-            letters.Write(controls, "S", back * .039f, right, up, .029f, .029f);
+            controls.Ellipsoid(leather, zero, new Vector3(.096f, .082f, .041f), 40, 20);
+            controls.Ellipsoid(grain, back * .018f, new Vector3(.083f, .071f, .026f), 40, 16);
+            controls.Ring(chrome, back * .047f, forward, .023f, .002f, 36);
+            controls.Disk(piano, back * .047f, back, .022f);
+            letters.Write(controls, "S", back * .048f, right, up, .029f, .029f);
         }
     }
 }

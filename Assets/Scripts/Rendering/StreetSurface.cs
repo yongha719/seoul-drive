@@ -3,8 +3,10 @@ using UnityEngine;
 
 namespace SeoulDrive
 {
-    public sealed class StreetSurface
+    public sealed partial class StreetSurface
     {
+        internal ConcoursePlan Concourse { get; set; }
+
         readonly Ground ground;
         readonly Surfaces mats;
         readonly Lettering text;
@@ -18,13 +20,21 @@ namespace SeoulDrive
             this.text = text;
         }
 
-        public void Build(Transform root)
+        public void Build(Transform root, IScenerySink output = null)
         {
-            GroundPanels(root);
+            ground.LoadTopology();
+            GroundPanels(root, output);
+            StreetWorks(root, output);
+            PoscoJunction();
+            DrawHumps();
+            ParkingMarkings(root, output);
 
-            foreach (var line in ground.Road.paint)
+            var sheet = SymbolSheet.Read();
+            int cursor = 0;
+
+            for (int i = 0; i < ground.Road.paint.Length; i++)
             {
-                DrawLine(line);
+                DrawLine(i, sheet.cuts, ref cursor);
             }
 
             foreach (var zone in ground.Road.islands)
@@ -32,30 +42,32 @@ namespace SeoulDrive
                 DrawIsland(zone.p);
             }
 
-            foreach (var item in ground.Road.markers)
-            {
-                if (item.layer == "arrow" || item.layer == "diamond" || item.layer == "text")
-                {
-                    DrawMark(item);
-                }
-            }
+            DrawSymbols(sheet.symbols);
 
-            paint.Finish("노면 표시", root, false);
+            paint.Finish("노면 표시", root, false, output: output, kind: SceneryKind.Marking);
             ground.ReleaseMeshData();
         }
 
-        void GroundPanels(Transform root)
+        void GroundPanels(Transform root, IScenerySink output)
         {
-            var tiles = new Tiles(125);
-            var materials = new[] { mats.asphalt, mats.paving, mats.lawn, mats.kerb, mats.white };
-            float[] offsets = { 0, .136f, .145f, .137f, .017f };
-            float[] repeat = { 2.45f, 3f, 2.4f, 3f, 2f };
+            var stairs = Concourse == null ? null : new StairCut(Concourse.stairs);
+            var tiles = new Tiles(SurfaceWear.Cell);
+            var backdrop = new Tiles(180);
+            var materials = new[] { mats.asphalt, mats.paving, mats.lawn, mats.kerb, mats.white, mats.gravel };
+            float[] offsets = { 0, .136f, .136f, .137f, .017f, .136f };
+            float[] repeat = { SurfaceWear.RoadRepeat, 3f, 4.6f, 3f, 2f, 4.5f };
+
+            if (ground.Surfaces.Length != materials.Length)
+            {
+                throw new InvalidOperationException("지면 도형을 새 지도로 다시 구워 주세요.");
+            }
 
             for (int layer = 0; layer < ground.Surfaces.Length; layer++)
             {
                 Vector2[] surface = ground.Surfaces[layer];
                 float h = offsets[layer];
                 float tile = repeat[layer];
+                Tiles surfaceTiles = layer == materials.Length - 1 ? backdrop : tiles;
 
                 for (int i = 0; i < surface.Length; i += 3)
                 {
@@ -64,10 +76,25 @@ namespace SeoulDrive
                     Vector2 c = surface[i + 2];
                     Vector3 normal = ground.Up((a + b + c) / 3);
 
-                    tiles.At(a).Face(
-                        materials[layer], ground.At(a, h), ground.At(b, h), ground.At(c, h),
-                        normal, a / tile, b / tile, c / tile
-                    );
+                    var v0 = ground.At(a, h);
+                    var v1 = ground.At(b, h);
+                    var v2 = ground.At(c, h);
+                    var group = surfaceTiles.At(a);
+
+                    if (stairs != null && layer != 0 && stairs.Clip(v0, v1, v2))
+                    {
+                        foreach (var piece in stairs.Output)
+                        {
+                            group.Face(
+                                materials[layer], piece.a, piece.b, piece.c, normal,
+                                piece.a.Xz() / tile, piece.b.Xz() / tile, piece.c.Xz() / tile
+                            );
+                        }
+                    }
+                    else
+                    {
+                        group.Face(materials[layer], v0, v1, v2, normal, a / tile, b / tile, c / tile);
+                    }
                 }
             }
 
@@ -94,29 +121,21 @@ namespace SeoulDrive
                 }
             }
 
-            tiles.Finish("보도와 차도", root, false, true);
-
-            var backdrop = new Tiles(180);
-
-            for (int x = -400; x < 850; x += 12)
-            {
-                for (int z = -480; z < 3600; z += 12)
-                {
-                    var point = new Vector2(x, z);
-                    var p0 = ground.At(point, -.19f);
-                    var p1 = ground.At(point + Vector2.right * 12, -.19f);
-                    var p2 = ground.At(point + Vector2.one * 12, -.19f);
-                    var p3 = ground.At(point + Vector2.up * 12, -.19f);
-
-                    backdrop.At(point).Quad(mats.concrete, p0, p1, p2, p3, Vector3.up);
-                }
-            }
-
-            backdrop.Finish("대지", root, false);
+            tiles.Finish("보도와 차도", root, false, true, output: output, kind: SceneryKind.Street);
+            backdrop.Finish("대지", root, false, output: output, kind: SceneryKind.Land);
         }
 
-        void DrawLine(PaintLine line)
+        void DrawLine(int index, PaintCut[] cuts, ref int cursor)
         {
+            var line = ground.Road.paint[index];
+
+            // Skip the older pair of guides through the marked POSCO box.
+            // The measured records stay in the lane index.
+            if (line.id == "11-0000303680" || line.id == "11-0000303681")
+            {
+                return;
+            }
+
             int kind = line.k;
             bool yellow = kind == 1 || kind == 9 || kind == 10;
             bool bus = kind == 5 || kind == 17;
@@ -146,10 +165,17 @@ namespace SeoulDrive
 
                 while (t < length - .0005f)
                 {
+                    float edge = PaintCut.VisibleEnd(cuts, index, ref cursor, travelled, ref t, length);
+
+                    if (t >= length)
+                    {
+                        break;
+                    }
+
                     float phase = Mathf.Repeat(travelled + t, cycle);
                     bool ink = !dashed || phase < painted;
                     float until = !dashed ? 3.8f : phase < painted ? painted - phase : cycle - phase;
-                    float end = Mathf.Min(length, t + Mathf.Max(.003f, until));
+                    float end = Mathf.Min(edge, t + Mathf.Max(.003f, until));
 
                     if (ink && end > t + .008f)
                     {
@@ -225,114 +251,5 @@ namespace SeoulDrive
             }
         }
 
-        void DrawMark(StreetObject mark)
-        {
-            var p = mark.Position;
-            Vector2 f = Plan.Forward(mark.angle * Mathf.Deg2Rad);
-            Vector2 r = Plan.Right(f);
-
-            if (mark.layer == "diamond")
-            {
-                for (int i = -1; i <= 1; i += 2)
-                {
-                    Strip(mats.white, p + i * f * 2, p + r * .66f, .135f);
-                    Strip(mats.white, p + i * f * 2, p - r * .66f, .135f);
-                }
-
-                return;
-            }
-
-            if (mark.layer == "text")
-            {
-                if (mark.name.Contains("금지") || mark.name.Length > 5)
-                {
-                    return;
-                }
-
-                Vector3 dr = Plan.InSpace(r, ground.Grade(p, r)).normalized;
-                Vector3 df = Plan.InSpace(f, ground.Grade(p, f)).normalized;
-                float size = mark.name.Length <= 2 ? 3.8f : 2.85f;
-
-                text.Write(paint.At(p), mark.name, ground.At(p, .025f), dr, df,
-                    1.95f, size, 0xecebe2, stretch: true);
-
-                return;
-            }
-
-            if (mark.k == 21)
-            {
-                Strip(mats.white, p - f, p + f + r * .66f, .16f);
-                Strip(mats.white, p - f, p + f - r * .66f, .16f);
-                Strip(mats.white, p + f + r * .66f, p + f - r * .66f, .16f);
-
-                return;
-            }
-
-            if (mark.k == 10 || mark.k == 11 || mark.k == 15)
-            {
-                Vector2 previous = p + f * .68f + r * .44f;
-
-                Strip(mats.white, previous, p - f * 1.65f + r * .44f, .22f);
-
-                for (int j = 1; j <= 10; j++)
-                {
-                    float a = j * Mathf.PI / 10f;
-                    Vector2 q = p + f * (.68f + .9f * Mathf.Sin(a)) + r * (.44f * Mathf.Cos(a));
-
-                    Strip(mats.white, previous, q, .22f);
-                    previous = q;
-                }
-
-                ArrowTip(previous - f * 1.45f, -f, .43f, 1.55f);
-
-                return;
-            }
-
-            bool straight = mark.k == 7 || mark.k == 8 || mark.k == 9 || mark.k == 14;
-            bool left = mark.k == 5 || mark.k == 8 || mark.k == 13 || mark.k == 14;
-            bool right = mark.k == 6 || mark.k == 9 || mark.k == 13 || mark.k == 14;
-
-            if (!straight && !left && !right)
-            {
-                return;
-            }
-
-            Strip(mats.white, p - f * 1.95f, p + f * (straight ? .73f : .24f), .24f);
-
-            if (straight)
-            {
-                ArrowTip(p + f * 2.15f, f, .46f, 1.6f);
-            }
-
-            if (left)
-            {
-                BendArrow(p, f, -r);
-            }
-
-            if (right)
-            {
-                BendArrow(p, f, r);
-            }
-        }
-
-        void BendArrow(Vector2 p, Vector2 f, Vector2 side)
-        {
-            var elbow = p + f * .47f + side * .28f;
-            var head = elbow + side * .82f;
-
-            Strip(mats.white, p + .13f * f, elbow, .23f);
-            Strip(mats.white, elbow, elbow + side * .24f, .23f);
-            ArrowTip(head, side, .59f, .77f);
-        }
-
-        void ArrowTip(Vector2 tip, Vector2 axis, float width, float length)
-        {
-            Vector2 p = tip - axis * length;
-            Vector2 r = Plan.Right(axis) * width;
-
-            paint.At(tip).Face(mats.white,
-                ground.At(p - r, .016f), ground.At(p + r, .016f),
-                ground.At(tip, .016f), Vector3.up);
-        }
     }
 }

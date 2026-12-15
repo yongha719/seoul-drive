@@ -15,6 +15,7 @@ namespace SeoulDrive
         readonly Dictionary<Material, List<int>> triangles = new Dictionary<Material, List<int>>();
         static readonly Vector2 TL = new Vector2(0, 1);
         static readonly Vector2 BR = new Vector2(1, 0);
+        internal Vector2Int Cell { get; set; }
         public int Count => vertices.Count;
 
         List<int> Indices(Material material)
@@ -290,11 +291,40 @@ namespace SeoulDrive
                 return null;
             }
 
-            var go = new GameObject(name);
+            var mesh = MakeMesh(name, tangents);
+
+            mesh.UploadMeshData(true);
+
+            return Display(mesh, triangles.Keys.ToArray(), parent, layer, shadows);
+        }
+
+        internal IEnumerable<Material> Materials => triangles.Keys;
+
+        internal Mesh MakeMesh(string name, bool tangents)
+        {
             var mesh = new Mesh { name = name };
 
-            go.layer = layer;
-            go.transform.SetParent(parent, false);
+            WriteMesh(mesh, tangents);
+
+            return mesh;
+        }
+
+        // Keep the same submesh/material positions across text changes.
+        internal void ClearVertices()
+        {
+            vertices.Clear();
+            normals.Clear();
+            coords.Clear();
+
+            foreach (var indices in triangles.Values)
+            {
+                indices.Clear();
+            }
+        }
+
+        internal void WriteMesh(Mesh mesh, bool tangents)
+        {
+            mesh.Clear();
 
             if (vertices.Count > 65534)
             {
@@ -319,13 +349,18 @@ namespace SeoulDrive
             {
                 mesh.RecalculateTangents();
             }
+        }
 
-            mesh.UploadMeshData(true);
-
+        internal static MeshRenderer Display(
+            Mesh mesh, Material[] materials, Transform parent, int layer, bool shadows)
+        {
+            var go = new GameObject(mesh.name) { layer = layer };
             var renderer = go.AddComponent<MeshRenderer>();
 
+            go.transform.SetParent(parent, false);
+
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
-            renderer.sharedMaterials = triangles.Keys.ToArray();
+            renderer.sharedMaterials = materials;
             renderer.shadowCastingMode = shadows ? ShadowCastingMode.On : ShadowCastingMode.Off;
             renderer.lightProbeUsage = LightProbeUsage.Off;
             renderer.motionVectorGenerationMode = MotionVectorGenerationMode.Camera;
@@ -350,18 +385,30 @@ namespace SeoulDrive
 
             if (!cells.TryGetValue(key, out var geometry))
             {
-                geometry = new Geometry();
+                geometry = new Geometry { Cell = key };
                 cells.Add(key, geometry);
             }
 
             return geometry;
         }
 
-        public void Finish(string name, Transform parent, bool shadows = true, bool tangents = false, int layer = 0)
+        public void Finish(
+            string name, Transform parent, bool shadows = true, bool tangents = false, int layer = 0,
+            IScenerySink output = null, SceneryKind kind = SceneryKind.Detail)
         {
             foreach (var pair in cells)
             {
-                pair.Value.Finish($"{name} {pair.Key}", parent, shadows, tangents, layer);
+                string label = $"{name} {pair.Key}";
+                Geometry geometry = pair.Value;
+
+                if (output == null)
+                {
+                    geometry.Finish(label, parent, shadows, tangents, layer);
+                }
+                else if (geometry.Count != 0)
+                {
+                    output.Write(geometry, kind, label, shadows, tangents, layer);
+                }
             }
 
             cells.Clear();

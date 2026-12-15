@@ -1,12 +1,16 @@
-# Seoul Drive · 서울 주행 연습
+# Seoul Drive · 강남 자유 주행 0.2
 
-서울 테헤란로를 1인칭으로 달리며 차로 유지, 신호 대기, 우회전, 사각지대 확인과 돌발 제동을 연습하는 Windows용 Unity 프로젝트다. 운전대를 돌리거나 페달을 밟으면 120Hz로 갱신하는 차량 모델에 입력이 전달된다. 차로 중심으로 자동 복귀시키지 않는다.
+서울 테헤란로와 주변 골목을 달리는 Windows용 Unity 시뮬레이터다. 강남역·역삼역·선릉역에서 이어지는 2.056 × 3.5km 구역을 만들었다. 길찾기 그래프에서 방향만 다른 구간을 한 번씩 세면 약 158km다. 이 수치에는 같은 길의 분리된 상하행 도로도 포함될 수 있다.
+
+**처음엔 F1 → 선릉역 → 18시 → 9로 출발한다.** 정해진 사건 없이 주변 교통을 따라 달린다. G로 지도를 열어 목적지를 찍어도 되고, 목적지를 비워 둬도 된다. 같은 길에서 차가 적을 때와 많을 때를 비교하려면 F1의 ‘시간대 비교’에서 코스를 고른다.
+
+[지도 확장과 최적화](Docs/Architecture.md) · [교통량과 신호](Docs/Traffic.md) · [골목 정차](Docs/CurbActivity.md) · [조작감](Docs/Handling.md) · [주차](Docs/Kerb.md) · [야간](Docs/Lighting.md) · [수도권 확장 시험](Docs/Metro.md)
 
 **실행**  작업 폴더에는 Windows용 `Build/SeoulDrive.exe`와 압축 실행판 `SeoulDrive-Windows.zip`이 있다. 압축판은 먼저 전부 풀어야 한다. 소스 압축판만 받았다면 아래 빌드 방법을 따른다. [빠른 시작](Docs/Start.txt), [지도 출처와 재현 범위](Docs/Sources.md), [검증 내역](Docs/Validation.md)도 함께 참고할 수 있다.
 
 ![테헤란로를 따라 선릉역 방면으로 가는 실행판 운전석 화면](Docs/Teheran.jpg)
 
-[버스 뒤 보행자 장면](Docs/Crosswalk.jpg) · [왼쪽에서 추월하는 이륜차 장면](Docs/BlindSpot.jpg) · [영상의 장면별 시각과 제동 기록](Docs/Validation.md#주행-영상)
+[택시 승차](Docs/Boarding.jpg) · [배송차가 있는 골목](Docs/Delivery.jpg) · [퇴근길](Docs/Evening.jpg) · [운전석 지도](Docs/Map.jpg)
 
 ## 운전해 보기
 
@@ -14,6 +18,8 @@
 
 | F1에서 선택 | 특징 |
 |---|---|
+| 9 자유 주행 | 출발지 8곳, 목적지 선택·변경·해제, 주차 안내와 자유 주행. 도착 뒤에도 운전한다. |
+| 0 연속 주행 | 선택한 시간대의 동쪽·서쪽·순환 세 코스를 차례로 달린다. |
 | 1 테헤란로 동쪽 | 강남역 동쪽 → 역삼역 → 선릉역 → 포스코사거리 방면, 약 2.47km |
 | 2 테헤란로 서쪽 | 반대편 차로로 강남역 방면, 약 2.41km |
 | 3 선릉역 순환 | 테헤란로 → 선릉로 → 역삼로 → 언주로 → 테헤란로, 약 2.05km |
@@ -23,7 +29,8 @@
 | 7 가려진 횡단보도 | 정차한 버스 옆에서 보행자가 나타난다. 복기에서 가림이 풀린 시점과 첫 제동을 비교한다. |
 | 8 사각지대와 이륜차 | 왼쪽 후방에서 접근하는 이륜차를 확인하고 왼쪽 한 차로로 이동한다. |
 
-- F1에서 한산·보통·혼잡을 선택한 뒤 1~4번을 시작하면 적용된다. 5~8번은 비교를 위해 교통량을 고정한다.
+- F1에서 ← →로 06시·08시·18시를 고른다. Tab으로 주행 종류를 바꾼다. ‘시간대 비교’의 1~3은 같은 길을 세 시간대에 반복한다. 5~8번 연습은 교통량이 고정된다.
+- G 지도에서 도로를 클릭해 목적지를 바꾸거나 마우스 오른쪽 버튼으로 해제한다. 드래그로 이동하고 휠로 확대한다. 후진할 때 운전석에 후방 카메라와 예상 경로가 표시된다.
 - 운전은 W/S와 A/D 또는 방향키, Space로 강한 제동, 정차 중 V로 주행·후진을 바꾼다. Q/E로 방향지시등을 켜고 X로 비상등을 켠다. Z/C를 누르고 있거나 마우스 오른쪽 버튼으로 드래그해 고개를 돌린다.
 - Tab은 운전석, 앞유리, 차 외부, 보닛 시점을 순환한다. F4로 길 안내 위치를 바꾸고 M으로 소리를 끈다. F3에서 미러와 오토홀드를 끄거나 조향·페달·차간거리 표시를 켤 수 있다.
 - Esc는 일시 정지와 계속하기다. R은 일반 코스에서 마지막 복귀 지점으로 이동하며 돌발 연습에서는 다시 시작한다. Home은 코스 시작점으로 돌아간다.
@@ -58,16 +65,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File Tools/Package.ps1 -Extra
 ~~~
 
 - Tools/Wheel.ps1은 Visual Studio x64 C++ 도구와 Windows SDK로 Native/Wheel.cpp를 다시 빌드한다. Tools/DetectWheel.ps1은 DirectInput 장치 열거만 수행한다.
-- Tools/Unity.ps1의 Test, RouteTest, TrafficTest, DensityTest, MixedTest는 각각 차량·입력·지도 검사, 3개 코스 주행, 보통 교통, 혼잡·한산 교통, 돌발 자유 주행을 시험한다. 실행 기록은 Artifacts에 남는다.
-- 위 다섯 검사와 빌드, CheckPlayer를 모두 마친 뒤 Python으로 Tools/results.py를 실행하면 성공 여부와 파일 갱신 시점을 대조해 Docs/Results.json을 다시 만든다.
-- 주행 영상은 RouteTest와 Build 후 Tools/Preview.ps1로 다시 만들 수 있다. FFmpeg 실행 파일은 -Ffmpeg로 지정한다. 시험 운전의 조작 입력을 다시 적용하고 동일한 게임 렌더러와 합성음을 30fps에 맞춰 저장한다. 실물 운전대 녹화가 아니다.
+- Tools/Unity.ps1의 Test, RouteTest, TrafficTest, DensityTest, MixedTest는 각각 차량·입력·지도 검사, 코스별 주행, 출근 교통, 퇴근·한산 교통, 돌발 자유 주행을 시험한다. 실행 기록은 Artifacts에 남는다.
+- 배포 때 사용한 검사는 [검증 기록](Docs/Validation.md)에 있다. Tools/results.py는 위 다섯 검사를 모두 실행한 경우에만 별도 종합 보고서를 만든다. 전체 검사와 이번에 다시 실행한 검사의 범위는 다르다.
+- 주행 영상은 RouteTest와 Build 후 Tools/Preview.ps1로 다시 만들 수 있다. FFmpeg 실행 파일은 -Ffmpeg로 지정한다. 시험 운전의 조작 입력을 다시 적용하고 동일한 게임 렌더러와 합성음을 30fps에 맞춰 저장한다. 기본 영상은 일상 주행만 담는다. -WithExercises를 붙이면 연습 장면도 들어간다. 실물 운전대 녹화는 포함하지 않는다.
 
 ## 자료를 다시 가공할 때
 
-도로 자료를 갱신하는 경우에만 Tools/requirements.txt에 적은 모듈이 필요하다. 기존 Assets/Resources/Route는 가공 결과를 포함한다. 시점이 다른 파일로 갱신하면 정지선과 코스의 배치 검사가 필요하다.
-
-1. Sources.md의 서울시 압축 자료를 SourceData에 15533.zip, 15534.zip, 15535.zip, 15536.zip, 15537.zip, 15540.zip, 15542.zip, 15554.zip으로 두고 차선과 신호등의 CSV를 15537.csv, 15546.csv로 둔다. 옛 표고점과 새 표고점 압축 파일은 terrain-1.zip, terrain-2.zip으로 둔다. Geofabrik의 대한민국 PBF 파일은 korea.osm.pbf로 둔다.
-2. Tools/seoul_data.py teheran, make_map.py, buildings.py, sidewalks.py, navigator.py, type_atlas.py 순서로 실행한다. facades.py와 storefronts.py는 건물 창문과 상점 재질을 다시 생성한다.
-3. 자료와 빌드를 재검증한다. 대용량 원자료, Unity 캐시, Python 모듈과 영상 중간 파일은 소스 압축판에 포함하지 않는다.
+일반 빌드에는 저장소에 들어 있는 Assets/Editor/GeometrySource와 Assets/Resources를 사용한다. 원자료를 갱신할 때는 [출처와 가공 순서](Docs/Sources.md), [입력 해시 목록](Docs/SourceFiles.csv)을 먼저 확인한다. 대용량 원자료와 Unity 캐시, 영상 중간 파일, Python 패키지는 소스 압축판에서 제외한다. Blender 편집본 두 개는 Models에 있고 게임은 변환된 메시를 읽는다.
 
 도로·표고 자료는 서울특별시, 건물과 정류장 자료는 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), Geofabrik을 사용했다. [자료별 출처와 라이선스](Docs/Sources.md)를 참고한다.

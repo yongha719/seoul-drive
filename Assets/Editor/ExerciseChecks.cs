@@ -124,6 +124,9 @@ namespace SeoulDrive.EditorTools
                     var sim = new Practice(ground, junctions);
 
                     sim.New(Route.Loop);
+                    var crossing = sim.Junctions.Closest(new Vector2(0, 2019));
+
+                    Expect(crossing.State(0, sim.Clock) == LightState.Red, "Seolleung starts red");
                     sim.User.Place(new Vector2(14.28f, 1990.5f), 0);
                     ClearTestSection(sim);
 

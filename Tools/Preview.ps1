@@ -2,6 +2,7 @@ param(
     [string]$Ffmpeg = '',
     [int]$Width = 1920,
     [int]$Height = 1080,
+    [switch]$WithExercises,
     [switch]$EncodeOnly
 )
 
@@ -24,7 +25,7 @@ if (!$Ffmpeg) {
 }
 
 if (!$EncodeOnly) {
-    if (!(Test-Path -LiteralPath "$root\Artifacts\turn-controls.bin")) {
+    if (!(Test-Path -LiteralPath "$root\Artifacts\Loop-Normal.sdt")) {
         throw 'Run Tools\Unity.ps1 -Task RouteTest before capturing the loop.'
     }
 
@@ -34,6 +35,10 @@ if (!$EncodeOnly) {
     if (!$process.WaitForExit(300000)) {
         Stop-Process -InputObject $process
         throw 'Rendering took more than five minutes. Inspect Artifacts\Preview.log.'
+    }
+
+    if (Select-String -LiteralPath $log -Pattern 'Exception:|^Assertion failed|^Shader error|^Error:|Rendering stopped' -Quiet) {
+        throw "Preview player reported an error. See $log"
     }
 
     Select-String -LiteralPath $log -Pattern 'Seoul Drive video|Exception|failed|error' |
@@ -51,12 +56,24 @@ if ($count -lt 30 -or $audio.Length -ne $count * 1600 * 2 * 4) {
     throw 'Audio length does not match video.'
 }
 
+if (!$WithExercises) {
+    $loop = Select-String -LiteralPath $log -Pattern 'video loop through frame (\d+)' |
+        Select-Object -Last 1
+
+    if (!$loop -or [int]$loop.Matches[0].Groups[1].Value -gt $count) {
+        throw 'Missing loop segment. Capture the preview again.'
+    }
+
+    $count = [int]$loop.Matches[0].Groups[1].Value
+}
+
+$seconds = ($count / 30.0).ToString('F8', [System.Globalization.CultureInfo]::InvariantCulture)
 $movie = Join-Path $root 'SeoulDrive-Preview.mp4'
 $options = @(
     '-y', '-hide_banner', '-loglevel', 'error',
     '-framerate', '30', '-i', "$output\%05d.jpg",
     '-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', $audio.FullName,
-    '-frames:v', $count, '-vf', 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p',
+    '-t', $seconds, '-vf', 'scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p',
     '-c:v', 'libx264', '-crf', '17', '-preset', 'medium', '-threads', '8',
     '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
     '-c:a', 'aac', '-af', 'volume=4dB', '-b:a', '192k',

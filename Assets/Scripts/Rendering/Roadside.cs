@@ -4,7 +4,7 @@ using Random = System.Random;
 
 namespace SeoulDrive
 {
-    public sealed class Roadside
+    public sealed partial class Roadside
     {
         public readonly List<(Vector2 center, Vector2 direction)> Stops = new List<(Vector2, Vector2)>();
 
@@ -14,7 +14,10 @@ namespace SeoulDrive
         readonly Lettering labels;
         readonly Tiles furniture = new Tiles(96);
         readonly Tiles details = new Tiles(98);
-        readonly List<Vector2> occupied = new List<Vector2>();
+        KerbPlan kerbs;
+        internal KerbPlan Layout => kerbs;
+        internal System.Action<StreetEmitter> Emit { get; set; }
+        internal ConcoursePlan Concourse { get; private set; }
         readonly Random rng = new Random(139);
         readonly Material signGreen, signBlue, red, dark, steel;
         static readonly Vector3 Up = Vector3.up;
@@ -33,26 +36,37 @@ namespace SeoulDrive
             steel = mats.Lit(0x797c7c, .32f, .34f);
         }
 
-        public void Build(Transform root, City city)
+        internal void Prepare(City city)
         {
-            foreach (var mark in ground.Road.markers)
+            kerbs = new KerbPlan(ground, junctions, city);
+            Concourse = new ConcoursePlan(ground, city, kerbs);
+            ground.Walkways = WalkingSource.Read(Concourse);
+        }
+
+        public void Build(Transform root, City city, IScenerySink output = null)
+        {
+            if (kerbs == null)
             {
-                if (mark.layer == "arm")
-                {
-                    occupied.Add(mark.Position);
-                }
+                Prepare(city);
             }
 
-            Transit(city);
-            DirectionBoards();
-            planting = new Planting(ground, mats, root);
-            Avenue(new Vector2(0, -95), Vector2.up, 3045, 16.8f, 1f, true);
-            Avenue(new Vector2(-112, 1429), Vector2.right, 713, 15.7f, .87f);
-            Avenue(new Vector2(-105, 2019), Vector2.right, 713, 10f, .85f);
-            Avenue(new Vector2(480, 1345), Vector2.up, 805, 10f, .77f, south: true);
-            Avenue(new Vector2(-155, 875), Vector2.right, 332, 19.4f, .95f);
+            planting = new Planting(ground, mats, root, output);
 
+            Transit();
+            TaxiRanks();
+            ParkingOffices();
+            DirectionBoards();
+            MedianSigns();
+            PlantSurvey();
             Median();
+
+            foreach (var road in ground.Guides.avenues)
+            {
+                Furnish(road);
+            }
+
+            StationBicycles();
+            Parks(ParkPlan.Read(), root, output);
             SpeedLimit(new Vector2(18.3f, 222), Vector2.up, 50);
             SpeedLimit(new Vector2(18.1f, 610), Vector2.up, 50);
             SpeedLimit(new Vector2(-17.2f, 1110), Vector2.down, 50);
@@ -64,193 +78,138 @@ namespace SeoulDrive
             SpeedLimit(new Vector2(469.1f, 1590), Vector2.down, 30);
             SpeedLimit(new Vector2(493.6f, 1499), Vector2.up, 30);
 
-            furniture.Finish("가로등과 안내표지", root);
-            details.Finish("보도 시설", root, true, false, 9);
+            AlleyLamps();
+            furniture.Finish("가로등과 안내표지", root, output: output, kind: SceneryKind.Roadside);
+            details.Finish("보도 시설", root, true, false, 9, output);
         }
 
-        void Transit(City city)
+        void PlantSurvey()
         {
-            foreach (var item in city.points)
+            int aligned = 0;
+
+            foreach (var tree in kerbs.trees)
             {
-                Vector2 p = new Vector2(item.x, item.z);
-                bool branch = p.x > 50 && p.y > 1260 && p.y < 2170;
-                bool eastWest = !branch || p.x > 450 && p.x < 510;
-                float roadAxis = eastWest ? (branch ? Traffic.SouthCenter(p.y) : 0) :
-                    (p.y < 1740 ? 1429 : 2019);
-                float offset = eastWest ? p.x - roadAxis : roadAxis - p.y;
-                Vector2 dir = (eastWest ? Vector2.up : Vector2.right) * Mathf.Sign(offset);
-                Vector2 outside = Plan.Right(dir);
-
-                if (Mathf.Abs(offset) > 32 || Mathf.Abs(offset) < 5)
+                var p = tree.position;
+                bool boulevard = Mathf.Abs(p.x) < 28 && p.y > 0;
+                float scale = tree.crown switch
                 {
-                    continue;
+                    0 => 1.04f,
+                    1 => .96f,
+                    2 => 1.00f,
+                    3 => 1.03f,
+                    _ => .79f,
+                };
+
+                if (tree.shift < .01f)
+                {
+                    aligned++;
                 }
 
-                for (int i = 0; i < 14 && ground.Paved(p - outside * 1.3f); i++)
+                planting.Add(p, boulevard ? scale * 1.14f : scale, tree.crown);
+
+                if (Mathf.Abs(p.x) > 2.8f)
                 {
-                    p += outside * .6f;
-                }
+                    var g = details.At(p);
 
-                if (ground.Paved(p) || junctions.Closest(p, 22) != null)
-                {
-                    continue;
-                }
-
-                if (item.kind == "bus_stop")
-                {
-                    Shelter(p, dir, item.name);
-                }
-                else
-                {
-                    Subway(p, dir, item.name);
-                }
-
-                occupied.Add(p);
-            }
-        }
-
-        void Shelter(Vector2 p, Vector2 dir, string name)
-        {
-            var g = furniture.At(p);
-            Vector3 position = ground.At(p, .14f);
-            Vector3 along = Plan.InSpace(dir);
-            Vector3 outer = Plan.InSpace(Plan.Right(dir));
-            Quaternion rot = Quaternion.LookRotation(along);
-
-            Stops.Add((p, dir));
-            g.Box(steel, position + Up * 2.72f, new Vector3(1.96f, .16f, 6.55f), rot);
-            g.Box(mats.glass, position + outer * .75f + Up * 1.56f,
-                new Vector3(.09f, 1.91f, 5.8f), rot);
-            g.Box(mats.Lit(0x998065), position + outer * .28f + Up * .5f,
-                new Vector3(.52f, .09f, 4.9f), rot);
-
-            for (int i = -1; i <= 1; i++)
-            {
-                var end = position + outer * .63f + along * (i * 2.85f);
-
-                g.Tube(steel, end - Up * .23f, end + Up * 2.7f, .078f, 7);
-            }
-
-            Vector3 band = position + Up * 2.48f - outer * .96f;
-            Vector3 post = position - along * 3.87f;
-            Vector3 board = post + Up * 2.39f;
-
-            g.Panel(signBlue, band, along * 6.5f, Up * .47f, -outer);
-            labels.Write(g, name, band - outer * .016f, -along, Up, 5.75f, .33f);
-            g.Tube(mats.post, post, post + Up * 3.46f, .065f);
-            g.Box(signBlue, board, new Vector3(.57f, 1.84f, .14f), rot);
-            labels.Write(g, "BUS", board + Up * .63f - along * .08f, outer, Up, .47f, .25f);
-            labels.Write(g, "146", board + Up * .21f - along * .08f, outer, Up, .41f, .18f);
-            labels.Write(g, "341", board - Up * .04f - along * .08f, outer, Up, .41f, .18f);
-        }
-
-        void Subway(Vector2 p, Vector2 dir, string number)
-        {
-            var g = furniture.At(p);
-            Vector3 along = Plan.InSpace(dir);
-            Vector3 right = Plan.InSpace(Plan.Right(dir));
-            Vector3 post = ground.At(p, .12f) + right * .6f;
-            Vector3 center = post + Up * 2.5f;
-            Quaternion rot = Quaternion.LookRotation(along);
-
-            g.Box(dark, center - Up * .13f, new Vector3(.64f, 4.78f, .42f), rot);
-            g.Box(signGreen, center + Up * 1.72f, new Vector3(.66f, .79f, .45f), rot);
-            g.Disk(mats.white, center + Up * 1.72f - along * .24f, -along, .243f);
-            labels.Write(g, "2", center + Up * 1.72f - along * .25f, right, Up, .35f, .44f, 0x189e41);
-            labels.Write(g, number, center - along * .22f + Up * .83f, right, Up, .48f, .53f, 0xffce49);
-            labels.Write(g, "출구", center - along * .22f + Up * .32f, right, Up, .45f, .28f);
-
-            for (int i = 0; i < 2; i++)
-            {
-                var origin = post + right * (i * 2.5f) + along * 4.1f + Up * .56f;
-
-                g.Box(steel, origin, new Vector3(.19f, 1.12f, 7.4f), rot);
-                g.Box(mats.aluminium, origin + Up * .58f, new Vector3(.33f, .09f, 7.5f), rot);
-            }
-        }
-
-        bool Clear(Vector2 p, float distance)
-        {
-            foreach (var item in occupied)
-            {
-                if ((item - p).sqrMagnitude < distance * distance)
-                {
-                    return false;
+                    g.Box(mats.Lit(0x52483c), ground.At(p, .143f),
+                        new Vector3(1.16f, .036f, 1.16f), ground.Orientation(p, Vector2.up));
                 }
             }
 
-            return true;
+            Debug.Log($"Seoul Drive street trees {kerbs.trees.Count}, original coordinates {aligned}");
         }
 
-        void Avenue(Vector2 origin, Vector2 axis, int length, float width, float size,
-            bool main = false, bool south = false)
+        void Furnish(Avenue road)
         {
-            for (int i = 0; i * 10 < length; i++)
+            var bands = road.sections;
+            float next = bands[0].at;
+            int index = 0;
+
+            for (int i = 1; i < bands.Length; i++)
             {
-                var middle = origin + axis * (i * 10f);
+                RoadBand a = bands[i - 1];
+                RoadBand b = bands[i];
 
-                if (south)
+                while (next < b.at)
                 {
-                    middle.x = Traffic.SouthCenter(middle.y);
+                    float t = Mathf.InverseLerp(a.at, b.at, next);
+
+                    FitCurb(road, a, b, t, false, index);
+                    FitCurb(road, a, b, t, true, index);
+
+                    next += 10;
+                    index++;
                 }
+            }
+        }
 
-                for (int side = -1; side <= 1; side += 2)
+        void FitCurb(Avenue road, RoadBand a, RoadBand b, float t, bool high, int index)
+        {
+            float first = high ? a.high : a.low;
+            float last = high ? b.high : b.low;
+            float station = Mathf.Lerp(a.at, b.at, t);
+            float value = Mathf.Lerp(first, last, t);
+            var curb = road.alongX ? new Vector2(station, value) : new Vector2(value, station);
+            var axis = (b.Position(road.alongX) - a.Position(road.alongX)).normalized;
+            var right = Plan.Right(axis) * (road.alongX == high ? -1 : 1);
+            bool main = road.guide == "테헤란로" && station > 0;
+
+            // Junction flares and access mouths take precedence over the
+            // estimated avenue envelope. Do not bridge them with railings.
+            if (!ground.Paved(curb - right * 1.1f) || ground.Paved(curb + right * .5f) ||
+                ground.NearCrosswalk(curb, 6) || junctions.Closest(curb, main ? 25 : 17) != null)
+            {
+                return;
+            }
+
+            if (index % 3 == 0)
+            {
+                PlaceLight(curb, axis, right);
+            }
+
+            bool protectedStretch = main && station > 2050 && station < 2670;
+
+            if (protectedStretch || main && index % 5 < 3 || !main && index % 7 == 0)
+            {
+                Rail(curb + right * .43f, axis, right);
+            }
+
+            if (index % 12 != 1 || road.local)
+            {
+                return;
+            }
+
+            Vector2 spot = curb + right * 1.8f;
+
+            if (!kerbs.Clear(spot, 1.75f) || kerbs.BlocksFootpath(spot))
+            {
+                return;
+            }
+
+            var g = details.At(spot);
+            Vector3 pos = ground.At(spot, .1f);
+            Vector3 outward = Plan.InSpace(right);
+            Quaternion rotation = Quaternion.LookRotation(outward);
+
+            kerbs.Reserve(spot);
+            g.Box(mats.Lit(0x626a69), pos + Up * .76f, new Vector3(1.04f, 1.45f, .61f), rotation);
+            g.Box(mats.post, pos + Up * 1.5f, new Vector3(1.12f, .08f, .69f), rotation);
+        }
+
+        void PlaceLight(Vector2 curb, Vector2 axis, Vector2 right)
+        {
+            for (int i = 0; i < 7; i++)
+            {
+                float delta = (i % 2 == 0 ? 1 : -1) * ((i + 1) / 2) * 1.1f;
+                var light = curb + axis * delta + right * 1.21f;
+
+                if (kerbs.Clear(light, 1.92f) && !ground.Paved(light - right * .55f) &&
+                    !kerbs.BlocksFootpath(light) && !ground.NearCrosswalk(light, 4.4f))
                 {
-                    Vector2 right = Plan.Right(axis) * side;
-                    Vector2 curb = middle + right * (width * .61f);
-                    float maximum = width + (main ? 8 : 5);
+                    kerbs.Reserve(light);
+                    Streetlamp(light, -right, false);
 
-                    for (float r = width * .61f; r < maximum && ground.Paved(curb); r += .32f)
-                    {
-                        curb += right * .32f;
-                    }
-
-                    var tree = curb + right * (1.53f + .7f * (float)rng.NextDouble());
-
-                    if (ground.Paved(tree) || !ground.Paved(curb - right) || !Clear(tree, 3.4f) ||
-                        junctions.Closest(tree, main ? 30 : 19) != null)
-                    {
-                        continue;
-                    }
-
-                    planting.Add(tree, size);
-
-                    var g = details.At(tree);
-
-                    g.Box(mats.Lit(0x52483c), ground.At(tree, .142f),
-                        new Vector3(1.4f, .036f, 1.4f));
-
-                    if (i % 3 == 0)
-                    {
-                        Vector2 light = tree + axis * 4.55f - right * .7f;
-
-                        if (!ground.Paved(light) && Clear(light, 2.2f))
-                        {
-                            Streetlamp(light, -right, false);
-                        }
-                    }
-
-                    if (i % 4 != 0 && !main)
-                    {
-                        continue;
-                    }
-
-                    Vector2 railing = curb + right * .42f;
-
-                    if (i % 5 < 3)
-                    {
-                        Rail(railing, axis, right);
-                    }
-
-                    if (i % 3 == 1)
-                    {
-                        Vector3 pos = ground.At(tree + axis * 3f);
-                        Vector3 outwards = Plan.InSpace(right);
-                        Quaternion rotation = Quaternion.LookRotation(outwards);
-
-                        g.Box(mats.Lit(0x626a69), pos + Up * .76f, new Vector3(1.04f, 1.45f, .61f), rotation);
-                        g.Box(mats.post, pos + Up * 1.5f, new Vector3(1.12f, .08f, .69f), rotation);
-                    }
+                    return;
                 }
             }
         }
@@ -265,7 +224,8 @@ namespace SeoulDrive
                 var pos = origin + axis * (i * 2.43f);
                 var basePoint = ground.At(pos);
 
-                if (ground.Paved(pos) || !ground.Paved(pos - right * 1.25f))
+                if (!kerbs.Clear(pos, .6f) || !ground.Paved(pos - right * 1.25f) ||
+                    ground.NearCrosswalk(pos, 3.4f))
                 {
                     previous = Vector3.zero;
 
@@ -296,6 +256,11 @@ namespace SeoulDrive
             g.Tube(steel, foot, tip, .149f, 9, .085f);
             g.Tube(dark, foot, foot + Up * .61f, .226f, 9, .175f);
 
+            if (!doubleArm && Mathf.Abs(position.x) < 26 && Mathf.Abs(arm.x) > .9f)
+            {
+                AvenueBanner(g, foot, Plan.InSpace(arm));
+            }
+
             for (int side = 1; side >= (doubleArm ? -1 : 1); side -= 2)
             {
                 Vector3 d = Plan.InSpace(arm) * side;
@@ -305,15 +270,61 @@ namespace SeoulDrive
                 g.Tube(steel, tip, mid, .088f, 6, .067f);
                 g.Tube(steel, mid, end, .068f, 6, .055f);
                 g.Beam(dark, end, end + d * 1.41f + Up * .14f, .54f, .135f);
-                g.Beam(mats.plaster, end + d * .18f - Up * .059f,
+                Emit?.Invoke(StreetEmitter.Pole(end + d * .74f - Up * .105f, d, doubleArm));
+                g.Beam(mats.lantern, end + d * .18f - Up * .059f,
                     end + d * 1.3f + Up * .025f, .38f, .065f);
+            }
+        }
+
+        void AlleyLamps()
+        {
+            foreach (var site in new AlleyLighting(ground, kerbs).Place())
+            {
+                var g = furniture.At(site.foot);
+                var basePoint = ground.At(site.foot);
+                var arm = Plan.InSpace(site.facing);
+                var top = basePoint + Up * 5.48f;
+                var joint = top + arm * .82f + Up * .45f;
+                var end = joint + arm * 1.17f + Up * .07f;
+                var centre = end - arm * .373f;
+
+                g.Tube(steel, basePoint, top, .109f, 7, .061f);
+                g.Tube(dark, basePoint, basePoint + Up * .49f, .157f, 7, .124f);
+                g.Tube(steel, top, joint, .058f, 6, .046f);
+                g.Tube(steel, joint, end, .051f, 6, .041f);
+                g.Beam(dark, joint + arm * .34f, end, .33f, .117f);
+                g.Beam(mats.lantern, centre - arm * .30f - Up * .091f, end - arm * .08f - Up * .059f, .275f, .046f);
+                Emit?.Invoke(StreetEmitter.Local(centre - Up * .132f, arm));
             }
         }
 
         void Median()
         {
+            var links = ground.Road.pavedMedians;
+
+            foreach (var link in links)
+            {
+                if (link.last - link.first > 24)
+                {
+                    RefugeRail(link, -1);
+                    RefugeRail(link, 1);
+                }
+            }
+
+            int next = 0;
+
             for (int i = 106; i < 2940; i += 2)
             {
+                while (next < links.Length && links[next].last + 1 < i)
+                {
+                    next++;
+                }
+
+                if (next < links.Length && links[next].first - 1 < i)
+                {
+                    continue;
+                }
+
                 var p = new Vector2(Mathf.Lerp(.13f, .83f, Mathf.InverseLerp(430, 1900, i)), i);
                 bool laneEachSide = ground.Paved(p - Vector2.right * 4) &&
                     ground.Paved(p + Vector2.right * 4);
@@ -323,14 +334,9 @@ namespace SeoulDrive
                     continue;
                 }
 
-                if (i % 40 == 0 && !ground.Paved(p + Vector2.up * 3))
+                if (i % 40 == 0 && kerbs.Clear(p, 2.23f) && !ground.Paved(p + Vector2.up * 3))
                 {
                     Streetlamp(p, Vector2.right, true);
-                }
-                else if (i % 16 == 6 && Clear(p, 8) &&
-                    !ground.Paved(p + Vector2.up * 3) && !ground.Paved(p - Vector2.up * 3))
-                {
-                    planting.Add(p, .81f);
                 }
 
                 var g = details.At(p);
@@ -347,8 +353,61 @@ namespace SeoulDrive
             }
         }
 
+        void RefugeRail(PavedMedian link, int side)
+        {
+            Vector3 previous = Vector3.zero;
+            int segments = Mathf.CeilToInt((link.last - link.first - 4) / 2.12f);
+
+            for (int i = 0; i <= segments; i++)
+            {
+                float z = Mathf.Lerp(link.first + 2, link.last - 2, (float)i / segments);
+                var center = new Vector2(1, z);
+                var outward = Vector2.right * side;
+                float width = 0;
+
+                while (width < 2.2f && !ground.Paved(center + outward * width))
+                {
+                    width += .1f;
+                }
+
+                Vector2 p = center + outward * (width - .36f);
+
+                // The walks on opposite carriageways are staggered. Leave
+                // an opening only on the side where each zebra actually ends.
+                if (width < .7f || !kerbs.Clear(p, .43f) || ground.NearCrosswalk(p, 3.78f))
+                {
+                    previous = Vector3.zero;
+
+                    continue;
+                }
+
+                var g = furniture.At(p);
+                Vector3 basePoint = ground.At(p, .139f);
+                float height = side < 0 ? .94f : 1.35f;
+
+                g.Tube(dark, basePoint, basePoint + Up * height, .047f, 7);
+                g.Tube(steel, basePoint + Up * (height - .04f), basePoint + Up * (height + .012f), .059f, 7);
+
+                if (previous != Vector3.zero)
+                {
+                    g.Beam(steel, previous + Up * height, basePoint + Up * height, .068f, .066f);
+
+                    for (int level = 1; level < 4; level++)
+                    {
+                        Vector3 rise = Up * (.18f + level * .147f);
+
+                        g.Beam(dark, previous + rise, basePoint + rise, .035f, .036f);
+                    }
+                }
+
+                previous = basePoint;
+            }
+        }
+
         void SpeedLimit(Vector2 pos, Vector2 forward, int limit)
         {
+            pos = kerbs.FitSupport(pos, Plan.Right(forward), .85f);
+
             var g = furniture.At(pos);
             var foot = ground.At(pos);
             var along = Plan.InSpace(forward);
@@ -361,8 +420,8 @@ namespace SeoulDrive
             g.Tube(steel, arm, tip, .075f, 7, .052f);
             g.Tube(steel, arm - Up * .85f, arm - across * 1.67f, .027f, 5);
             g.Tube(steel, face + along * .026f, face, .57f, 28);
-            g.Disk(red, face - along * .012f, -along, .56f, 32);
-            g.Disk(mats.white, face - along * .021f, -along, .44f, 32);
+            g.Disk(mats.limitRing, face - along * .012f, -along, .56f, 32);
+            g.Disk(mats.reflectiveWhite, face - along * .021f, -along, .44f, 32);
             labels.Write(g, limit.ToString(), face - along * .032f, across, Up, .74f, .78f, 0x151816);
         }
 
@@ -383,7 +442,8 @@ namespace SeoulDrive
             float station, int sign, float distance, string through, string throughEn,
             string right, string rightEn, string name)
         {
-            var point = new Vector2(sign * distance, station);
+            var target = new Vector2(sign * distance, station);
+            var point = kerbs.FitSupport(target, Vector2.right * sign, .95f);
             var g = furniture.At(point);
             var foot = ground.At(point);
             var normal = Vector3.back * sign;
@@ -393,35 +453,34 @@ namespace SeoulDrive
             var center = tip - across * 7.95f + normal * .25f - Up * .53f;
             var rotation = Quaternion.LookRotation(normal);
 
-            occupied.Add(point);
             g.Tube(steel, foot, tip + Up, .175f, 10, .123f);
             g.Tube(steel, tip, end, .106f, 8);
             g.Tube(steel, tip - Up * .98f, end - Up * .98f, .085f, 7);
             g.Tube(steel, tip + Up * .95f, end + across * .33f, .028f, 6);
             g.Box(steel, center, new Vector3(7.15f, 2.12f, .143f), rotation);
-            g.Panel(mats.white, center + normal * .08f, across * 7.08f, Up * 2.08f, normal);
-            g.Panel(signGreen, center + normal * .09f, across * 6.96f, Up * 1.97f, normal);
+            g.Panel(mats.reflectiveWhite, center + normal * .08f, across * 7.08f, Up * 2.08f, normal);
+            g.Panel(mats.guideSign, center + normal * .09f, across * 6.96f, Up * 1.97f, normal);
 
             var header = center + Up * 1.52f;
             var face = center + normal * .127f;
 
-            g.Box(signBlue, header, new Vector3(3.56f, .85f, .13f), rotation);
-            labels.Write(g, name, header + normal * .082f, across, Up, 3.19f, .59f);
-            g.Panel(mats.white, face, across * .044f, Up * 1.78f, normal);
-            labels.Write(g, through, face - across * 1.46f + Up * .33f, across, Up, 2.13f, .78f);
-            labels.Write(g, throughEn, face - across * 1.44f - Up * .31f, across, Up, 2.31f, .31f);
-            labels.Write(g, right, face + across * 1.51f + Up * .33f, across, Up, 2.18f, .78f);
-            labels.Write(g, rightEn, face + across * 1.48f - Up * .31f, across, Up, 2.25f, .31f);
+            g.Box(mats.streetName, header, new Vector3(3.56f, .85f, .13f), rotation);
+            labels.Write(g, name, header + normal * .082f, across, Up, 3.19f, .59f, illuminated: true);
+            g.Panel(mats.reflectiveWhite, face, across * .044f, Up * 1.78f, normal);
+            labels.Write(g, through, face - across * 1.46f + Up * .33f, across, Up, 2.13f, .78f, illuminated: true);
+            labels.Write(g, throughEn, face - across * 1.44f - Up * .31f, across, Up, 2.31f, .31f, illuminated: true);
+            labels.Write(g, right, face + across * 1.51f + Up * .33f, across, Up, 2.18f, .78f, illuminated: true);
+            labels.Write(g, rightEn, face + across * 1.48f - Up * .31f, across, Up, 2.25f, .31f, illuminated: true);
 
             var leftTip = face - across * 2.91f;
             var rightTip = face + across * 2.84f;
 
-            g.Panel(mats.white, leftTip - Up * .1f, across * .108f, Up * 1.06f, normal);
-            g.Face(mats.white, leftTip + Up * .67f, leftTip + Up * .26f - across * .26f,
+            g.Panel(mats.reflectiveWhite, leftTip - Up * .1f, across * .108f, Up * 1.06f, normal);
+            g.Face(mats.reflectiveWhite, leftTip + Up * .67f, leftTip + Up * .26f - across * .26f,
                 leftTip + Up * .26f + across * .26f, normal);
-            g.Panel(mats.white, rightTip - Up * .2f, across * .109f, Up * .83f, normal);
-            g.Panel(mats.white, rightTip + Up * .19f + across * .14f, across * .38f, Up * .12f, normal);
-            g.Face(mats.white, rightTip + Up * .19f + across * .5f,
+            g.Panel(mats.reflectiveWhite, rightTip - Up * .2f, across * .109f, Up * .83f, normal);
+            g.Panel(mats.reflectiveWhite, rightTip + Up * .19f + across * .14f, across * .38f, Up * .12f, normal);
+            g.Face(mats.reflectiveWhite, rightTip + Up * .19f + across * .5f,
                 rightTip + Up * .43f + across * .195f, rightTip - Up * .06f + across * .195f, normal);
         }
     }

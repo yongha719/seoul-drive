@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -6,53 +5,31 @@ namespace SeoulDrive
 {
     public sealed partial class Pedestrians
     {
-        [Serializable]
-        sealed class Walkways
+        readonly List<WalkingStrip> footpaths = new List<WalkingStrip>(64);
+        readonly List<ShelterStamp> stops;
+        const float StopRadius = 135;
+
+        void Pavement(float time, TrafficDensity density, Vector2 eye)
         {
-            public Sidewalk[] paths = null;
-        }
-
-        [Serializable]
-        sealed class Sidewalk
-        {
-            public MapPoint[] p = null;
-            public float step = 0;
-
-            public float Length => (p.Length - 1) * step;
-
-            public Vector2 At(float distance)
+            float spacing = density switch
             {
-                float index = Mathf.Clamp(distance / step, 0, p.Length - 1);
-                int segment = Mathf.Min((int)index, p.Length - 2);
-
-                return Vector2.Lerp(p[segment].Position, p[segment + 1].Position, index - segment);
-            }
-        }
-
-        readonly Walkways walkways;
-        readonly List<(Vector2 center, Vector2 direction)> stops;
-
-        void Pavement(float time, Vector2 eye)
-        {
-            const float radius = 114;
+                TrafficDensity.Light => 28.5f,
+                TrafficDensity.Busy => 10.95f,
+                _ => 12.6f,
+            };
+            const float radius = WalkingStrip.Radius;
             const float offset = .46f;
             const float turn = Mathf.PI * offset;
 
-            for (int i = 0; i < walkways.paths.Length; i++)
+            ground.Sidewalks(eye, footpaths);
+
+            foreach (var path in footpaths)
             {
-                var path = walkways.paths[i];
+                int i = path.Id;
                 float length = path.Length;
-                var center = path.p[path.p.Length / 2].Position;
-                float maximum = length * .5f + radius + 2;
-
-                if ((eye - center).sqrMagnitude > maximum * maximum)
-                {
-                    continue;
-                }
-
                 float lap = 2 * (length + turn);
                 float pace = 1.095f + i % 7 * .075f;
-                int count = Mathf.Max(1, Mathf.RoundToInt(length / 15.2f));
+                int count = Mathf.Max(1, Mathf.RoundToInt(length / spacing));
 
                 for (int j = 0; j < count; j++)
                 {
@@ -62,6 +39,13 @@ namespace SeoulDrive
                     bool returning = loop > length + turn;
                     float progress = returning ? loop - length - turn : loop;
                     float along = Mathf.Clamp(returning ? length - progress : progress, 0, length);
+                    // Keep the original distance and walking rhythm across
+                    // cell boundaries. Only the owner emits this person.
+                    if (!path.Owns(along))
+                    {
+                        continue;
+                    }
+
                     Vector2 location = path.At(along);
 
                     if ((eye - location).sqrMagnitude > radius * radius)
@@ -76,41 +60,107 @@ namespace SeoulDrive
                     var spot = location + Plan.Right(direction) * offset;
                     float phase = distance * 4.45f + style % 19;
 
-                    Next(style).Pose(ground.At(spot, .14f), direction, phase, true, radiansPerMetre: 4.45f);
+                    Next(style, spot).Pose(ground.At(spot, .14f), direction, phase, true, radiansPerMetre: 4.45f);
                 }
             }
         }
 
-        void BusQueues(float time, Vector2 eye)
+        void BusQueues(ScenePose frame, Vector2 eye)
         {
-            for (int i = 0; i < stops.Count; i++)
-            {
-                var (center, direction) = stops[i];
+            float time = frame.Driver.Clock;
 
-                if ((center - eye).sqrMagnitude > 135 * 135)
+            foreach (var stop in stops)
+            {
+                int i = stop.id;
+                Vector2 center = stop.center;
+                Vector2 direction = stop.direction;
+
+                if ((center - eye).sqrMagnitude > StopRadius * StopRadius)
                 {
                     continue;
                 }
 
                 var facing = -Plan.Right(direction);
-                var seat = ground.At(center, .14f) + Plan.InSpace(direction * .96f - facing * .15f);
+                var seat = ground.At(center, .14f) + Plan.InSpace(direction * .49f - facing * .3f);
 
                 if (i % 3 != 1)
                 {
-                    Next(i * 7 + 3).Pose(seat, facing, time * 2.22f + i, false, true);
+                    Next(i * 7 + 3, center).Pose(seat, facing, time * 2.22f + i, false, true);
+                }
+
+                if (Exchange(frame, center))
+                {
+                    continue;
                 }
 
                 for (int j = 0; j <= i % 3; j++)
                 {
-                    Vector2 heading = (facing - direction * (.42f + Mathf.Sin(time * .79f + j * 5 + i) * .22f)).normalized;
+                    float glance = .42f + Mathf.Sin(time * .79f + j * 5 + i) * .22f;
+                    Vector2 heading = (facing - direction * glance).normalized;
                     Vector2 p = center + direction * (j * .92f - 2.28f) + facing * (.42f + j % 2 * .27f);
 
                     if (!ground.Paved(p))
                     {
-                        Next(i * 13 + j * 5).Pose(ground.At(p, .14f), heading, time * 2.37f + j, false);
+                        Next(i * 13 + j * 5, p).Pose(ground.At(p, .14f), heading, time * 2.37f + j, false);
                     }
                 }
             }
+        }
+
+        bool Exchange(ScenePose frame, Vector2 center)
+        {
+            BusVisit first = default;
+            float closest = float.PositiveInfinity;
+
+            foreach (var visit in frame.Buses)
+            {
+                if ((visit.station.Shelter - center).sqrMagnitude > .01f)
+                {
+                    continue;
+                }
+
+                if (visit.elapsed > 0)
+                {
+                    for (int i = 0; i < visit.alight; i++)
+                    {
+                        if (visit.Alighting(i, out RiderStep step))
+                        {
+                            ShowRider(step, visit.style + 5 * i + 3);
+                        }
+                    }
+                }
+
+                if (visit.distance > -1.7f && visit.distance < closest)
+                {
+                    first = visit;
+                    closest = visit.distance;
+                }
+            }
+
+            if (first.station == null || first.board == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < first.board; i++)
+            {
+                if (first.Boarding(i, out RiderStep step))
+                {
+                    ShowRider(step, first.style + i * 7);
+                }
+            }
+
+            return true;
+        }
+
+        void ShowRider(RiderStep step, int style)
+        {
+            var location = ground.At(step.position, step.height);
+
+            Next(style, step.position).Pose(
+                location, step.facing, step.stride, step.walking,
+                radiansPerMetre: step.cadence, step: step
+            );
         }
     }
 }

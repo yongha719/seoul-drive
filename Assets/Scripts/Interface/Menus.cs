@@ -9,17 +9,8 @@ namespace SeoulDrive
         sealed partial class Dashboard
         {
             static readonly string[] Cameras = { "운전석", "전방", "차량 뒤", "보닛" };
-            static readonly TrafficDensity[] Densities = { TrafficDensity.Light, TrafficDensity.Normal, TrafficDensity.Busy };
-            static readonly string[] DensityNames = { "한산", "보통", "혼잡" };
-            readonly Image[] densities = new Image[3];
-            readonly Text[] flowLabels = new Text[3];
-            static readonly string[] Lengths =
-            {
-                "2.47 km", "2.41 km", "2.05 km", "2.47 km", "급제동", "끼어들기", "보행자", "차로 변경",
-            };
-            readonly Image[] rows = new Image[Course.All.Length];
-            readonly Text[] courseTags = new Text[Course.All.Length];
-            readonly Text[] choices = new Text[12];
+            static readonly string[] Skies = { "시간대 연동", "낮", "노을", "저녁", "새벽" };
+            readonly Text[] choices = new Text[13];
             readonly Text[] stats = new Text[8];
             readonly Text[] names = new Text[8];
             Text outcome, summary, reportTip, reportLabel;
@@ -27,65 +18,6 @@ namespace SeoulDrive
             static string TimeText(float duration)
             {
                 return $"{(int)duration / 60:00}:{(int)duration % 60:00}";
-            }
-
-            void BuildCourses()
-            {
-                Header(courses, "주행 코스", "코스를 누르거나 숫자 키로 선택하세요. 교통량은 1~4번 코스를 새로 시작할 때 적용됩니다.");
-                Label(courses, "교통량", 408, 35, 80, 43, 17, Hint, true, End);
-
-                for (int i = 0; i < Densities.Length; i++)
-                {
-                    int index = i;
-                    var option = Button(courses, 504 + i * 112, 35, 102, 43, "", () => SelectDensity(index));
-
-                    densities[i] = option;
-                    flowLabels[i] = Label(option.transform, DensityNames[i], 0, 0, 102, 43, 17, White, true, Middle);
-                }
-
-                for (int i = 0; i < Course.All.Length; i++)
-                {
-                    var course = Course.All[i];
-                    int y = 131 + i * 64;
-                    var card = Button(courses, 0, y, 830, 56, "", () => app.LoadCourse(course.Route));
-                    var key = Card(card.transform, 12, 9, 39, 39, Black, .65f);
-
-                    rows[i] = card;
-                    Label(key.transform, $"{i + 1}", 0, 0, 39, 39, 17, Accent, true, Middle);
-                    Label(card.transform, course.Title, 68, 0, 184, 56, 20, White, true);
-                    Label(card.transform, course.Description, 246, 0, 481, 56, 16, Hint);
-                    courseTags[i] = Label(card.transform, "", 710, 0, 99, 56, 16, Hint, true, End);
-                }
-
-                Label(courses, "실제 도로 자료를 기반으로 구성한 연습 환경입니다. 신호 주기와 교통량은 시뮬레이션 값입니다.",
-                    0, 655, 825, 25, 15, Hint);
-            }
-
-            void SelectDensity(int index)
-            {
-                Prefs.density = Densities[index];
-                app.Configure(true);
-                UpdateCourses();
-            }
-
-            void UpdateCourses()
-            {
-                for (int i = 0; i < Densities.Length; i++)
-                {
-                    bool selected = Densities[i] == Prefs.density;
-
-                    densities[i].color = Color(selected ? Accent : Surface);
-                    flowLabels[i].color = Color(selected ? Black : White);
-                }
-
-                for (int i = 0; i < rows.Length; i++)
-                {
-                    bool active = (int)sim.Nav.Route == i;
-
-                    rows[i].color = Color(active ? 0x194243 : Surface);
-                    courseTags[i].text = active ? "현재 코스" : Lengths[i];
-                    courseTags[i].color = Color(active ? Accent : Hint);
-                }
             }
 
             void Change(Action change)
@@ -97,8 +29,9 @@ namespace SeoulDrive
 
             void Option(int index, string title, Action<int> edit)
             {
-                int x = index < 6 ? 0 : 427;
-                int y = 141 + index % 6 * 75;
+                int x = index < 6 || index == 12 ? 0 : 427;
+                int rowIndex = index == 12 ? 6 : index % 6;
+                int y = 124 + rowIndex * 68;
                 var row = Card(settings, x, y, 402, 63, Surface);
 
                 Label(row.transform, title, 17, 0, 167, 63, 18, White, true);
@@ -126,6 +59,15 @@ namespace SeoulDrive
                 Option(9, "연습 도움말", _ => Prefs.showCoach = !Prefs.showCoach);
                 Option(10, "입력·차간거리", _ => Prefs.gauges = !Prefs.gauges);
                 Option(11, "오토홀드", _ => Prefs.autoHold = !Prefs.autoHold);
+                Option(12, "하늘과 조명", d =>
+                {
+                    int index = ((int)Prefs.lighting + d + Skies.Length) % Skies.Length;
+
+                    Prefs.lighting = (CitySky)index;
+                });
+
+                Label(settings, "교통량을 유지한 채 밝은 낮에도 연습할 수 있습니다.",
+                    427, 533, 402, 62, 16, Hint);
                 Button(settings, 637, 610, 192, 51, "기본값 복원", () => Change(() => app.options = new Preferences()), Border);
                 Label(settings, "오토홀드를 끄면 정차 후 브레이크를 놓을 때 차가 서서히 움직입니다.",
                     0, 610, 612, 51, 16, Hint);
@@ -150,11 +92,12 @@ namespace SeoulDrive
                 choices[9].text = On(Prefs.showCoach);
                 choices[10].text = On(Prefs.gauges);
                 choices[11].text = On(Prefs.autoHold);
+                choices[12].text = Skies[(int)Prefs.lighting];
             }
 
             void BuildHelp()
             {
-                Header(help, "조작과 자료", "F2에서 휠을 보정하세요. 화면 위쪽 안내가 가릴 때는 주행 중 F4로 옮길 수 있습니다.");
+                Header(help, "조작과 자료", "G로 지도를 엽니다. F2에서 휠을 보정하고 F4로 운전 안내 위치를 옮깁니다.");
                 string[] commands =
                 {
                     "가속  /  브레이크", "좌우 조향", "방향지시등", "비상등", "좌우 살피기", "긴급 제동",
@@ -194,9 +137,12 @@ namespace SeoulDrive
                 outcome = Label(report, "", 0, 74, 831, 58, 37, White, true);
                 summary = Label(report, "", 0, 135, 821, 39, 19, Hint);
 
+                standardResults = Rect(report, "주행 항목", 0, 0, 828, 454);
+                BuildComparisonResults();
+
                 for (int i = 0; i < stats.Length; i++)
                 {
-                    var tile = Card(report, (i % 4) * 210, 204 + (i / 4) * 125, 198, 111, Surface);
+                    var tile = Card(standardResults, (i % 4) * 210, 204 + (i / 4) * 125, 198, 111, Surface);
 
                     names[i] = Label(tile.transform, "", 17, 15, 176, 27, 17, Hint);
                     stats[i] = Label(tile.transform, "", 15, 47, 177, 47, 30, White, true);
@@ -242,6 +188,33 @@ namespace SeoulDrive
                     _ => "연습을 마쳤습니다",
                 };
                 reportLabel.text = drill ? "돌발 연습    /    " + e.Title : "주행 기록    /    " + sim.Nav.Course.Title;
+
+                if (app.series.Active)
+                {
+                    reportLabel.text = app.series.Progress + "    ·    " + sim.Nav.Course.Title;
+
+                    if (app.OfferNext)
+                    {
+                        outcome.text = "구간 완료    ·    Enter로 다음 구간 시작";
+                    }
+                    else if (complete)
+                    {
+                        outcome.text = "세 구간을 모두 달렸습니다";
+                    }
+                }
+
+                bool comparing = app.series.Comparing && sim.Result == RunEnd.Finished;
+
+                standardResults.gameObject.SetActive(!comparing);
+                periodResults.gameObject.SetActive(comparing);
+
+                if (comparing)
+                {
+                    ShowComparisonResults();
+
+                    return;
+                }
+
                 summary.text = $"주행 시간   {TimeText(sim.Duration)}        주행 거리   {Metres(sim.User.Odometer)}" +
                     $"        최고 속도   {sim.TopSpeed:F0} km/h        복귀   {sim.Recovered}회";
 

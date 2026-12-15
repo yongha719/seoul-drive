@@ -6,14 +6,21 @@ from collections import Counter
 import osmium
 from shapely import Point, Polygon
 
-from corridor import OUT, local, streets, vec
+from building_register import attach
+from corridor import GEOMETRY, local, streets, vec
+from region import GEOGRAPHIC, inside
 from seoul_data import PROJECTION, SOURCE
+from surface_index import SurfaceIndex
+from tenants import attach as attach_trades
+from wayfinding import assign_exits
+from setbacks import facades
+
 
 RAW = SOURCE / "korea.osm.pbf"
 
 
 def in_district(lon, lat):
-    return 127.016 < lon < 127.071 and 37.485 < lat < 37.517
+    return inside(GEOGRAPHIC, lon, lat)
 
 
 def numeric(value):
@@ -35,10 +42,15 @@ def parse_building(way, street):
 
     poly = Polygon(vertices).buffer(0).simplify(.37, preserve_topology=True)
 
-    if poly.geom_type != "Polygon" or poly.area < 26 or poly.distance(street) > 325:
+    if poly.geom_type != "Polygon" or poly.area < 26:
         return None
 
-    if poly.intersection(street).area > .08 * poly.area:
+    distance = street.distance(poly)
+
+    if distance > 325:
+        return None
+
+    if distance == 0 and street.intersection(poly).area > .08 * poly.area:
         return None
 
     tags = way.tags
@@ -53,13 +65,14 @@ def parse_building(way, street):
         "levels": levels,
         "height": height,
         "p": [vec(p) for p in list(poly.exterior.coords)[:-1]],
-        "near": round(poly.distance(street), 1),
+        "near": round(distance, 1),
         "area": round(poly.area),
     }
 
 
 def read_footprints(street):
     buildings = []
+    index = SurfaceIndex(street)
     ways = (
         osmium.FileProcessor(str(RAW))
         .with_locations()
@@ -71,7 +84,7 @@ def read_footprints(street):
         if len(way.nodes) < 4 or not way.is_closed() or way.tags["building"] in ("no", "roof"):
             continue
 
-        feature = parse_building(way, street)
+        feature = parse_building(way, index)
 
         if feature:
             buildings.append(feature)
@@ -81,6 +94,7 @@ def read_footprints(street):
 
 def read_landmarks(street):
     markers = []
+    index = SurfaceIndex(street)
     nodes = (
         osmium.FileProcessor(str(RAW), osmium.osm.NODE)
         .with_filter(osmium.filter.KeyFilter("highway", "railway", "natural"))
@@ -97,7 +111,7 @@ def read_landmarks(street):
 
         pos = local(PROJECTION.transform(node.lon, node.lat))
 
-        if Point(pos).distance(street) > 16:
+        if index.distance(Point(pos)) > 16:
             continue
 
         markers.append({
@@ -113,9 +127,13 @@ def read_landmarks(street):
 def main():
     street, _, _ = streets()
     buildings = read_footprints(street)
+    attach(buildings)
+    attach_trades(buildings)
+    facades(buildings, street)
     markers = read_landmarks(street)
+    assign_exits(markers)
     payload = {"buildings": buildings, "points": markers}
-    path = OUT / "City.json"
+    path = GEOMETRY / "City.json"
 
     path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print("Buildings", len(buildings), "POI", Counter(o["kind"] for o in markers))

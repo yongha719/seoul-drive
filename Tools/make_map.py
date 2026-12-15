@@ -9,7 +9,16 @@ import shapely
 from shapely import LineString, Point, Polygon, box
 from shapely.affinity import rotate
 
-from corridor import ANGLE, OUT, ROOT, elevation, facility_layers, local, perpendicular_stripes, streets, vec
+from corridor import (
+    ANGLE, GEOMETRY, OUT, ROOT, elevation, facility_layers, height_samples, local,
+    perpendicular_stripes, profiles, streets, vec,
+)
+from crossing_islands import LINKS, through_crossings
+from terrain import extend, roadbed
+from street_grades import LocalGrades
+from open_space import read_green
+from region import HEIGHT_GRID, RELIEF
+from surface_index import split, SurfaceIndex
 
 
 def features_in(geometry, cls):
@@ -76,8 +85,7 @@ def topography(samples, x, z):
 
 def restricted_paint(layers, asphalt, primary):
     paint = []
-    near = asphalt.buffer(.5)
-    shapely.prepare(near)
+    near = SurfaceIndex(asphalt.buffer(.5))
 
     for feature in layers["paint"]:
         kind = feature["k"]
@@ -87,7 +95,7 @@ def restricted_paint(layers, asphalt, primary):
 
         path = LineString(feature["p"])
 
-        if not near.intersects(path) or path.distance(primary) > 86:
+        if not near.intersects(path) or primary.distance(path) > 86:
             continue
 
         for piece in features_in(near.intersection(path), LineString):
@@ -107,16 +115,16 @@ def markers(layers, asphalt, primary):
             xz = feature["p"][0]
             pos = Point(xz)
 
-            if pos.distance(primary) > 56:
+            if primary.distance(pos) > 56:
                 continue
 
-            if layer in ("text", "arrow", "diamond") and pos.distance(asphalt) > .4:
+            if layer in ("text", "arrow", "diamond") and asphalt.distance(pos) > .4:
                 continue
 
             if layer == "arm" and feature["k"] not in (2, 3, 7, 22):
                 continue
 
-            if layer in ("arm", "sign") and pos.distance(asphalt) > 6:
+            if layer in ("arm", "sign") and asphalt.distance(pos) > 6:
                 continue
 
             if layer == "text" and (not feature["name"] or len(feature["name"]) > 7):
@@ -136,7 +144,7 @@ def bake_bands(layers, asphalt):
     shapes = []
     walks = []
 
-    for feature in layers["crosswalk"]:
+    for feature in through_crossings(layers["crosswalk"]):
         polygon = Polygon(feature["p"]).buffer(0)
 
         if polygon.area < 4 or not asphalt.intersects(polygon):
@@ -151,7 +159,16 @@ def bake_bands(layers, asphalt):
             if poly.area < 9:
                 continue
 
-            shapes.extend(perpendicular_stripes(poly))
+            if feature["id"] in ("06-0000031290", "06-0000031293"):
+                left, low, right, high = poly.bounds
+                middle = .5 * (low + high)
+                forward = box(left, low, right, middle - .14)
+                reverse = box(left, middle + .14, right, high)
+
+                shapes.extend(perpendicular_stripes(poly.intersection(forward)))
+                shapes.extend(perpendicular_stripes(poly.intersection(reverse)))
+            else:
+                shapes.extend(perpendicular_stripes(poly))
 
             rect = list(poly.minimum_rotated_rectangle.exterior.coords)
             a, b, c, d = np.array(rect[:4])
@@ -160,7 +177,14 @@ def bake_bands(layers, asphalt):
             if np.linalg.norm(b - a) < np.linalg.norm(c - b):
                 first, last = (a + b) / 2, (d + c) / 2
 
-            walks.append({"a": vec(first), "b": vec(last), "id": feature["id"]})
+            width = min(np.linalg.norm(b - a), np.linalg.norm(c - b))
+
+            walks.append({
+                "a": vec(first),
+                "b": vec(last),
+                "id": feature["id"],
+                "width": round(float(width), 3),
+            })
 
     return shapes, walks
 
@@ -177,6 +201,22 @@ def triangles(areas):
 
 
 def subdivide(polygon, grid):
+    groups = []
+
+    for patch in split(polygon, 192):
+        if grid > 4:
+            # Keep the same four-metre vertices as the pavement along every
+            # boundary. Coarser triangles in courtyards can then meet a steep
+            # footway without leaving a gap on the hillside.
+            fragments = shapely.get_parts(grid_cuts(patch, 4))
+            patch = shapely.coverage_union_all(fragments[shapely.area(fragments) > 0])
+
+        groups.append(triangles(grid_cuts(patch, grid)))
+
+    return np.concatenate(groups) if groups else np.empty((0, 2), dtype="<f4")
+
+
+def grid_cuts(polygon, grid):
     # Subdivide to follow the hills, including the crests at Yeoksam and Gaenari.
     x0, z0, x1, z1 = polygon.bounds
     x, z = np.meshgrid(
@@ -189,7 +229,7 @@ def subdivide(polygon, grid):
     interior = shapely.contains(polygon, cells)
     cells[~interior] = shapely.intersection(cells[~interior], polygon)
 
-    return triangles(cells)
+    return cells
 
 
 def crossing_ranges(geometry, step=.25):
@@ -200,7 +240,15 @@ def crossing_ranges(geometry, step=.25):
         [[x0 - 1, z], [x1 + 1, z]]
         for z in levels
     ])
-    segments = shapely.intersection(shapely.linestrings(endpoints), geometry)
+    # Change the clipping polygon every 48 m. Every line still spans all
+    # carriageways so there are no artificial boundaries on the player axis.
+    lines = shapely.linestrings(endpoints)
+    segments = np.full(len(levels), shapely.LineString(), dtype=object)
+
+    for strip in split(geometry, size=48, dimensions=(1,)):
+        lower, upper = strip.bounds[1::2]
+        selected = (levels >= lower) & (levels < upper)
+        segments[selected] = shapely.intersection(lines[selected], strip)
     intervals = []
 
     for segment in segments:
@@ -215,9 +263,14 @@ def crossing_ranges(geometry, step=.25):
 
 
 def height_grid(samples):
-    xs = np.arange(-400, 961, 4)
-    zs = np.arange(-480, 3801, 4)
+    x0, z0, x1, z1 = HEIGHT_GRID
+    xs = np.arange(x0, x1 + 1, 4)
+    zs = np.arange(z0, z1 + 1, 4)
     values = topography(samples, xs[None, :], zs[:, None])
+    values = extend(values, height_samples(), xs, zs, blend)
+    roads = json.loads((OUT / "Neighborhood.json").read_text(encoding="utf-8"))["roads"]
+    local_grades = LocalGrades(roads, xs, zs)
+    values = roadbed(values, xs, zs, profiles(), local_grades)
 
     return xs, zs, values.astype("<f4")
 
@@ -225,20 +278,26 @@ def height_grid(samples):
 def save_surface(road, median, bands, samples):
     edges = road.buffer(.29, quad_segs=3).difference(road)
     grass = median.buffer(-.29, quad_segs=3)
-    paving = road.buffer(14, quad_segs=4).difference(road.buffer(.29, quad_segs=3)).difference(grass)
+    green = read_green()
+    perimeter = road.buffer(14, quad_segs=4)
+    paving = perimeter.difference(road.buffer(.29, quad_segs=3)).difference(grass).difference(green)
+    lots = box(*RELIEF).difference(perimeter).difference(green)
     regions = [
         subdivide(road, 4),
         subdivide(paving, 4),
-        subdivide(grass, 4),
+        np.concatenate((subdivide(grass, 4), subdivide(green, 8))),
         subdivide(edges, 4),
         triangles(bands),
+        subdivide(lots, 16),
     ]
     xs, zs, heights = height_grid(samples)
     begin, step, limits = crossing_ranges(road)
     boundary = [np.array(path.coords, dtype="<f4") for path in shapely.get_parts(road.boundary)]
 
-    with (OUT / "Ground.bytes").open("wb") as stream:
-        stream.write(b"SD02")
+    GEOMETRY.mkdir(parents=True, exist_ok=True)
+
+    with (GEOMETRY / "Ground.bytes").open("wb") as stream:
+        stream.write(b"SD03")
         stream.write(struct.pack("<5i", xs[0], zs[0], 4, len(xs), len(zs)))
         stream.write(heights.tobytes())
         stream.write(struct.pack("<ifi", begin, step, len(limits)))
@@ -246,6 +305,9 @@ def save_surface(road, median, bands, samples):
         for row in limits:
             stream.write(struct.pack("<i", len(row)))
             stream.write(row.tobytes())
+
+    with (GEOMETRY / "Topology.bytes").open("wb") as stream:
+        stream.write(b"ST01")
 
         for groups in (regions, boundary):
             stream.write(struct.pack("<i", len(groups)))
@@ -263,13 +325,15 @@ def main():
     layers = facility_layers()
     asphalt, median, primary = streets()
     samples = elevation()
-    paint = restricted_paint(layers, asphalt, primary)
-    objects = markers(layers, asphalt, primary)
-    bands, walks = bake_bands(layers, asphalt)
+    trunk = SurfaceIndex(primary)
+    paved = SurfaceIndex(asphalt)
+    paint = restricted_paint(layers, asphalt, trunk)
+    objects = markers(layers, paved, trunk)
+    bands, walks = bake_bands(layers, paved)
     islands = []
 
     for zone in layers["island"]:
-        poly = Polygon(zone["p"]).buffer(0).intersection(asphalt)
+        poly = paved.intersection(Polygon(zone["p"]).buffer(0))
 
         for piece in features_in(poly, Polygon):
             if piece.area > 4:
@@ -280,9 +344,14 @@ def main():
         "markers": objects,
         "walks": walks,
         "islands": islands,
+        "pavedMedians": [
+            {"first": rows[0][0], "last": rows[-1][0]}
+            for rows in LINKS
+        ],
     }
 
-    (OUT / "Road.json").write_text(
+    GEOMETRY.mkdir(exist_ok=True, parents=True)
+    (GEOMETRY / "Road.json").write_text(
         json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )

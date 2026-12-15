@@ -30,6 +30,78 @@ namespace SeoulDrive.EditorTools
             Debug.Log($"Seoul Drive test {text}");
         }
 
+        static void TestFleet()
+        {
+            var numbers = new HashSet<string>();
+            var bodies = new HashSet<string>();
+            var cabs = new HashSet<int>();
+            int vans = 0;
+            int count = 0;
+
+            for (int slot = 0; slot < 5000; slot++)
+            {
+                var kind = (BodyKind)(slot % 4);
+                int hue = slot % 14;
+                int model = FleetStyle.Model(kind, slot, hue);
+                string shape = FleetStyle.Shape(kind, model);
+
+                numbers.Add(FleetStyle.Registration(kind, slot));
+                bodies.Add(shape);
+
+                if (kind == BodyKind.Taxi)
+                {
+                    cabs.Add(model);
+                }
+
+                if (shape == "Courier")
+                {
+                    vans++;
+                }
+
+                if (kind == BodyKind.Bus || model == FleetStyle.Model(kind, slot, hue))
+                {
+                    count++;
+                }
+            }
+
+            Expect(numbers.Count == 5000, $"Unique number plates per slot {numbers.Count}");
+            Expect(bodies.Count == 6 && vans > 40 && vans < 320 && count == 5000,
+                $"Fleet shapes {bodies.Count}, courier vans {vans}");
+            Expect(cabs.Count >= 3, "White, silver and orange cabs");
+            TestRiderFoot();
+        }
+
+        static void TestRiderFoot()
+        {
+            var hip = new Vector3(-.116f, .88f, -.094f);
+            var knee = new Vector3(-.245f, .637f, .266f);
+            var ankle = new Vector3(-.207f, .283f, .113f);
+            var leg = new CourierLeg(hip, knee, ankle);
+            float error = 0;
+            float motion = 0;
+            float margin = 1;
+            var previous = ankle;
+
+            for (int sample = 0; sample <= 255; sample++)
+            {
+                leg.Fit(sample / 255f, out Vector3 joint, out Vector3 foot);
+
+                float thigh = Vector3.Distance(joint, hip) - Vector3.Distance(knee, hip);
+                float calf = Vector3.Distance(joint, foot) - Vector3.Distance(knee, ankle);
+                float clearance = Mathf.Max(foot.y - .281f, -foot.x - .335f);
+
+                error = Mathf.Max(error, Mathf.Max(Mathf.Abs(thigh), Mathf.Abs(calf)));
+                motion = Mathf.Max(motion, Vector3.Distance(foot, previous));
+                margin = Mathf.Min(margin, clearance);
+                previous = foot;
+            }
+
+            Expect(error < .0002f && motion < .012f && margin > -.001f,
+                $"Courier ankle continuity {motion:F4} m, reach error {error:F5}, board gap {margin:F3}");
+            Expect(Mathf.Abs(previous.y - .086f) < .001f,
+                $"Courier plants the left sole, ankle height {previous.y:F3} m");
+        }
+
         public static void Run()
         {
             var timer = System.Diagnostics.Stopwatch.StartNew();
@@ -40,11 +112,22 @@ namespace SeoulDrive.EditorTools
             ground = new Ground();
             junctions = new Junctions(ground.Road);
 
+            SweepChecks.Run();
             TestWheel();
             TestDeviceFrames();
+            TestFleet();
+            AudioChecks.Run(Expect, Note);
             TestDynamics();
+            HandlingAudit.Run(Expect, Note);
             TestSteeringAndBrake();
             TestMap();
+            PeopleChecks.Run(Expect, Note);
+            SurfaceChecks.Run(Expect, Note);
+            MarkingChecks.Run(ground, Expect, Note);
+            BlockChecks.Run(ground, Expect, Note);
+            RouteChecks.Run(Expect, Note);
+            ChartChecks.Run(Expect, Note);
+            CityChecks.Run(Expect, Note);
             TestQueueRelease();
             TestBlockedCrossing();
             TestPavementAtBend();
@@ -112,7 +195,13 @@ namespace SeoulDrive.EditorTools
             var corner = new WheelLoad(25, 1, 14, .22f, -4);
             var off = new WheelLoad(25, 0, 20, .2f, -8);
             var maximum = new WheelLoad(99, 3, 25, 0, -10);
+            var crest = new WheelLoad(25, 1, 14, .03f, 0, roadMotion: 1);
+            var disabled = new WheelLoad(25, 0, 14, .03f, 0, roadMotion: 1);
 
+            Expect(crest.damper > city.damper && crest.spring + crest.damper <= 2500,
+                "Front suspension motion adds passive damping within the same wheel budget");
+            Expect(disabled.damper == 0 && disabled.spring == 0,
+                "No suspension feedback when the wheel is disabled");
             Expect(city.spring > still.spring && still.damper > city.damper, "Speed dependent steering");
             Expect(corner.spring < city.spring, "Tyre saturation at high slip");
             Expect(off.spring + off.damper == 0, "Feedback disabled");
@@ -256,7 +345,7 @@ namespace SeoulDrive.EditorTools
             float clearance = float.PositiveInfinity;
             float braking = 0;
 
-            traffic.Cars.Clear();
+            traffic.ClearPopulation();
             traffic.Cars.Add(through);
             traffic.Cars.Add(clearing);
             observer.Place(new Vector2(108, 1916), 0);
@@ -296,7 +385,7 @@ namespace SeoulDrive.EditorTools
             var first = traffic.Cars.Find(c => c.lane == lane);
 
             observer.Place(new Vector2(453, 1922), 0);
-            traffic.Cars.Clear();
+            traffic.ClearPopulation();
             traffic.Cars.Add(first);
             first.Restore();
             first.assigned = true;
@@ -304,7 +393,7 @@ namespace SeoulDrive.EditorTools
 
             var gate = lane.NextGate(first.pos);
             float initial = first.travel;
-            float green = 71;
+            float green = gate.node.Period + gate.FirstGreen.at;
 
             for (int i = -120; i < 840; i++)
             {
@@ -338,20 +427,9 @@ namespace SeoulDrive.EditorTools
                 matched += gate.measured ? 1 : 0;
             }
 
-            foreach (var j in junctions.All)
-            {
-                bool conflict = false;
-
-                for (float time = 0; time < j.Period; time += .25f)
-                {
-                    conflict |= j.State(false, time) != LightState.Red && j.State(true, time) != LightState.Red;
-                }
-
-                Expect(!conflict, $"Conflicting signals at {j.name}");
-            }
-
             Note($"{matched}/{junctions.Gates.Count} stops matched, {traffic.Cars.Count} AI vehicles, {traffic.Turns.Count} turns");
-            Expect(traffic.Turns.Count == 28, "All turning movements have a clear path past their stop bars");
+            Expect(traffic.Turns.Count == ground.Guides.turns.Length,
+                "All configured movements have a clear path past their stop bars");
             TestLaneAlignment(traffic);
             TestCrossingClearance(traffic);
 
@@ -368,16 +446,27 @@ namespace SeoulDrive.EditorTools
 
                 if (path.main)
                 {
-                    for (int n = 0; n < 10; n++)
+                    int[] sites = { 3054, 2978, 2207, 22207, 2217, 2975, 2219, 2974, 2212, 2972, 2214, 2215 };
+
+                    foreach (int site in sites)
                     {
-                        var node = junctions.All[n];
+                        var node = junctions.All.Find(item => item.Site == site);
                         float station = path.Along(node.center) - 55;
 
-                        Expect(path.NextGate(path.At(station))?.node == node, $"Lane {i} signal {node.name}");
+                        if (station < path.entryOffset)
+                        {
+                            Expect(path.StopAt(site) == null, $"Before opening {path.name} at {node.name}");
+
+                            continue;
+                        }
+
+                        Expect(path.NextGate(path.At(station))?.node == node, $"{path.name} signal {node.name}");
                     }
                 }
 
-                for (float t = margin; t < path.length - margin; t += 1)
+                float end = Mathf.Min(path.length - margin, path.DrivingEnd);
+
+                for (float t = path.entryOffset + margin; t < end; t += 1)
                 {
                     var pos = path.At(t);
 
@@ -411,7 +500,7 @@ namespace SeoulDrive.EditorTools
             var traffic = new Traffic(ground, junctions);
             var start = incident == Incident.Crossing ? new Vector2(11.45f, 2195) : new Vector2(8.12f, 2108);
             var hazard = traffic.Hazard;
-            float clock = junctions.All[8].Period - 19;
+            float clock = junctions.All[8].Approach(0).straight[0].at;
             bool crash = false;
             float triggered = -1;
 

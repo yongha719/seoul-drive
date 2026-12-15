@@ -5,12 +5,14 @@ using Random = System.Random;
 
 namespace SeoulDrive
 {
-    public sealed class Skyline
+    public sealed partial class Skyline
     {
+        internal ConcoursePlan Concourse { get; set; }
+
         readonly Ground ground;
         readonly Surfaces mats;
         readonly Lettering labels;
-        readonly Material[] panes = new Material[12];
+        readonly Material[] panes = new Material[16];
         readonly Material[] interiors = new Material[8];
         readonly Material[] awnings;
         readonly Tiles towers = new Tiles(135);
@@ -29,6 +31,8 @@ namespace SeoulDrive
         };
         static readonly string[] Perpendicular = { "커피", "의원", "식당", "은행", "약국", "서점", "24", "주차" };
 
+        internal System.Action<StreetEmitter> Emit { get; set; }
+
         public Skyline(Ground ground, Surfaces mats, Lettering text)
         {
             this.ground = ground;
@@ -36,9 +40,9 @@ namespace SeoulDrive
             labels = text;
             awnings = new[]
             {
-                mats.Lit(0x50332a), mats.Lit(0x245271), mats.Lit(0x7f332b),
-                mats.Lit(0x1c5290), mats.Lit(0x116850), mats.Lit(0x313848),
-                mats.Lit(0x493c63), mats.charcoal,
+                mats.Panel(0x50332a), mats.Panel(0x245271), mats.Panel(0x7f332b),
+                mats.Panel(0x1c5290), mats.Panel(0x116850), mats.Panel(0x313848),
+                mats.Panel(0x493c63, 32, .87f), mats.Panel(0x252833),
             };
 
             for (int i = 0; i < interiors.Length; i++)
@@ -48,6 +52,10 @@ namespace SeoulDrive
                 lobby.anisoLevel = 8;
                 interiors[i] = mats.WithMap(lobby, smooth: .58f);
                 interiors[i].SetFloat("_Metallic", .16f);
+                float morning = i == 6 ? .9f : i == 0 || i == 7 ? .28f : .055f;
+
+                mats.Night.Register(interiors[i], Color.white, 43, morning, lobby);
+                mats.Register(interiors[i]);
             }
 
             for (int i = 0; i < panes.Length; i++)
@@ -61,12 +69,17 @@ namespace SeoulDrive
                 window.SetTexture("_MaskMap", mask);
                 window.SetFloat("_SmoothnessRemapMax", .95f);
                 window.SetFloat("_MetallicRemapMax", .94f);
-                HDMaterial.ValidateMaterial(window);
+                var rooms = Resources.Load<Texture2D>($"Facades/Rooms{i}");
+                float early = i == 4 || i == 7 || i == 10 || i == 12 || i == 13 ? .35f : .093f;
+
+                window.SetTextureScale("_EmissiveColorMap", Vector2.one * .25f);
+                mats.Night.Register(window, Color.white, 64, early, rooms);
                 panes[i] = window;
+                mats.Register(window);
             }
         }
 
-        public void Build(Transform root, City city)
+        public void Build(Transform root, City city, IScenerySink output = null)
         {
             foreach (var b in city.buildings)
             {
@@ -78,45 +91,43 @@ namespace SeoulDrive
                 BuildingMesh(b);
             }
 
-            towers.Finish("서울 건물", root);
-            shops.Finish("저층 상가", root, true, false, 9);
+            Debug.Log($"Seoul Drive trade facades {fittedBuildings} buildings, {groundSigns} ground and {upperSigns} upper signs");
+
+            towers.Finish("서울 건물", root, output: output, kind: SceneryKind.Building);
+            shops.Finish("저층 상가", root, true, false, 9, output);
         }
 
         void BuildingMesh(Building b)
         {
             var random = new Random(unchecked((int)b.id));
-            bool detail = b.near < 35;
-            bool commercial = b.use == "office" || b.use == "commercial" || b.area > 710;
-            int levels = b.levels > 0 ? Mathf.RoundToInt(b.levels) : EstimateLevels(b, random);
-            float height = b.height > 1 ? b.height : levels * (commercial ? 3.87f : 3.24f) + .8f;
-            int floors = b.levels > 0 ? levels : Mathf.Max(1, Mathf.RoundToInt(height / 3.7f));
-            int style = PickFacade(b, height, random);
-            float bottom = float.MaxValue;
-            float top = float.MinValue;
-            Vector2 center = Vector2.zero;
-            float signedArea = 0;
+            var profile = new BuildingProfile(b);
 
-            for (int i = 0; i < b.p.Length; i++)
+            if (profile.Landmark != TowerStyle.None && profile.Landmark != TowerStyle.Gs)
             {
-                var p = b.p[i].Position;
-                var q = b.p[(i + 1) % b.p.Length].Position;
-                float y = ground.Height(p);
+                Landmark(b, profile);
 
-                bottom = Mathf.Min(bottom, y);
-                top = Mathf.Max(top, y);
-                signedArea += Plan.Cross(p, q);
-                center += p;
+                return;
             }
 
-            center /= b.p.Length;
-
-            float street = ground.Height(center);
-            float eave = street + Mathf.Clamp(height, 3.2f, 275);
-            float lobby = detail && floors >= 3 ? 4.55f : 0;
-            float start = lobby > 0 ? street + lobby : bottom - .6f;
+            bool detail = b.near <= 40;
+            bool commercial = profile.Office || profile.Shops;
+            float height = profile.Metres;
+            int floors = profile.Storeys;
+            int style = PickFacade(b, profile, random);
+            var levels = new BuildingLevels(ground, b, profile);
+            Vector2 center = levels.Center;
+            float eave = levels.Eave;
+            float lobby = profile.Plinth;
+            float start = levels.Soffit;
             var body = towers.At(center);
             Vector3 roofCenter = Plan.InSpace(center, eave);
             Vector3 right = Vector3.right;
+            int trading = detail && lobby > 0 ? TradingFace(b, levels) : -1;
+
+            if (trading >= 0)
+            {
+                fittedBuildings++;
+            }
 
             for (int i = 0; i < b.p.Length; i++)
             {
@@ -132,21 +143,40 @@ namespace SeoulDrive
                 }
 
                 Vector3 wall = Up * (eave - start);
-                Vector3 normal = Plan.InSpace(Plan.Right(q - p).normalized * Mathf.Sign(signedArea));
-                float u = Mathf.Max(1, Mathf.Round(wide / (style == 3 || style == 4 ? 2.65f : 1.73f))) / 8f;
+                Vector3 normal = Plan.InSpace(Plan.Right(q - p).normalized * levels.Winding);
+                float bayWidth = profile.Homes ? 2.49f : style == 3 || style == 4 ? 2.65f : 1.73f;
+                float u = Mathf.Max(1, Mathf.Round(wide / bayWidth)) / 8f;
                 float v = Mathf.Max(1, floors - (lobby > 0 ? 1 : 0)) / 4f;
+
+                // Offset by entire curtain-wall repeats. Window frames are
+                // unchanged, but adjacent towers have different tenants.
+                int pattern = unchecked((int)b.id + i * 31);
+                var origin = new Vector2(pattern & 3, (pattern >> 2) & 3);
 
                 body.QuadUv(
                     panes[style], a, a + edge, a + edge + wall, a + wall, normal,
-                    Vector2.zero, new Vector2(u, 0), new Vector2(u, v), new Vector2(0, v)
+                    origin, origin + new Vector2(u, 0), origin + new Vector2(u, v), origin + new Vector2(0, v)
                 );
                 body.Face(mats.kerb, roofCenter, a + wall, a + wall + edge, Up);
 
+                if (Concourse != null && Concourse.doors.Contains((b.id, i)))
+                {
+                    OpenLobby(b, body, a + .5f * edge, normal, wide, levels.Bottom);
+
+                    continue;
+                }
+
                 if (lobby > 0)
                 {
-                    var streetBase = Plan.InSpace(p, bottom - .75f);
+                    // A shopfront or entrance overlays this face on the street.
+                    // Uphill return walls and side alleys keep windows, too.
+                    var foot = Plan.InSpace(p, levels.Bottom);
+                    float shift = Mathf.Max(1, Mathf.Round((start - levels.Bottom) / 3.4f)) / 4;
 
-                    body.Quad(mats.glass, streetBase, streetBase + edge, a + edge, a, normal);
+                    body.QuadUv(
+                        panes[style], foot, foot + edge, a + edge, a, normal,
+                        Vector2.zero, new Vector2(u, 0), new Vector2(u, shift), new Vector2(0, shift)
+                    );
                 }
 
                 if (wide < 5 || !detail)
@@ -156,16 +186,35 @@ namespace SeoulDrive
 
                 var middle = a + edge * .5f;
                 var side = Vector3.Cross(normal, Up);
-                bool facingStreet = StreetFront(middle, normal);
+                float setback = StreetFront(middle, normal);
 
                 if (wide > 12)
                 {
                     right = side;
                 }
 
-                if (facingStreet && lobby > 0)
+                if (setback > 0 && lobby > 0)
                 {
-                    Frontage(b, normal, middle, side, wide, eave, random, style);
+                    bool surveyed = b.trades != null && b.trades.Length != 0;
+                    bool groundTrade = trading == i && b.trades[0].floor == 1;
+
+                    if (trading == i)
+                    {
+                        UpperShops(b, profile, middle, normal, side, wide, wall.y, setback);
+                    }
+
+                    if (groundTrade || !surveyed && profile.Shops)
+                    {
+                        Frontage(b, normal, middle, side, wide, eave, random, style, lobby, setback);
+                    }
+                    else if (!profile.Homes)
+                    {
+                        BusinessEntrance(b, normal, middle, side, wide, setback);
+                    }
+                    else
+                    {
+                        Residential(b, normal, middle, side, wide, wall.y, floors, setback);
+                    }
                 }
 
                 if (commercial && wide > 9 && height > 28)
@@ -206,107 +255,116 @@ namespace SeoulDrive
             }
         }
 
-        bool StreetFront(Vector3 mid, Vector3 normal)
+        float StreetFront(Vector3 mid, Vector3 normal)
         {
-            for (int distance = 4; distance < 45; distance += 4)
+            for (int distance = 1; distance <= 31; distance += 2)
             {
                 if (ground.Paved((mid + normal * distance).Xz()))
                 {
-                    return true;
+                    return distance;
                 }
             }
 
-            return false;
+            return 0;
         }
 
-        static int EstimateLevels(Building b, Random random)
+        static int PickFacade(Building b, BuildingProfile profile, Random random)
         {
-            if (b.area < 80)
-            {
-                return random.Next(1, 4);
-            }
-
-            if (b.near < 24 && b.area > 700)
-            {
-                return random.Next(9, 22);
-            }
-
-            if (b.area > 520 || b.use == "apartments")
-            {
-                return random.Next(6, 14);
-            }
-
-            return random.Next(3, 7);
-        }
-
-        static int PickFacade(Building b, float height, Random random)
-        {
-            if (b.name.Contains("강남파이낸스") || b.name.Contains("GS타워"))
+            if (profile.Landmark == TowerStyle.Gs)
             {
                 return 8;
             }
 
-            if (b.name.Contains("웨스트타워") || b.name.Contains("이스트타워"))
+            if (profile.Homes)
             {
-                return 1;
+                if (profile.Storeys >= 8)
+                {
+                    return 10;
+                }
+
+                bool brick = b.built > 0 ? b.built <= 2001 : b.id % 3 == 0;
+
+                return brick ? 12 : 13;
             }
 
-            if (height > 70)
+            if (profile.Office && (profile.Metres > 52 || b.built >= 2010))
             {
-                int[] offices = { 0, 1, 2, 5, 6, 8, 9, 11 };
+                int[] offices = { 0, 1, 2, 5, 6, 8, 9, 11, 14, 15 };
 
                 return offices[random.Next(offices.Length)];
             }
 
-            if (b.use == "apartments")
+            if (b.built is > 0 and < 1990 || b.use == "school")
             {
-                return 10;
+                return random.Next(2) == 0 ? 7 : 4;
             }
 
-            return random.Next(3, 12);
+            int[] masonry = { 3, 4, 6, 7, 10, 11, 13 };
+
+            return masonry[random.Next(masonry.Length)];
         }
 
         void Frontage(
             Building b, Vector3 n, Vector3 mid, Vector3 side, float span,
-            float top, Random random, int style)
+            float top, Random random, int style, float plinth, float setback)
         {
             var g = shops.At(mid.Xz());
-            float y = mid.y - 4.55f;
-            var basePos = mid - Up * 4.55f;
             var rotation = Quaternion.LookRotation(n);
             var cornice = style <= 3 ? mats.aluminium : mats.charcoal;
             int bays = Mathf.Clamp(Mathf.RoundToInt(span / 6.5f), 1, 12);
             float size = span / bays;
             int previous = -1;
+            var plan = new TradePlan(b, bays);
 
             g.Box(cornice, mid + n * .42f, new Vector3(span, .22f, .92f), rotation);
 
             for (int bay = 0; bay < bays; bay++)
             {
-                var section = basePos + side * ((bay + .5f) * size - span * .5f);
-                float foundation = Mathf.Min(ground.Height(section.Xz()) - y, 1.4f);
-                var topBoard = section + n * .105f + Up * 3.75f;
+                var section = mid + side * ((bay + .5f) * size - span * .5f);
+                float foundation = Threshold(section);
+                float shopTop = Mathf.Min(0, foundation + plinth + .32f);
+                float lintel = shopTop - .64f;
+                float windowTop = lintel - .52f;
+                var topBoard = section + n * .105f + Up * lintel;
                 float width = size - .32f;
-                bool lobby = (bay == bays / 2 && b.area > 670);
-                int shop = lobby ? 7 : random.Next(7);
+                bool lobby = bay == plan.Lobby;
+                var tenant = plan.ForBay(bay, out bool first);
+                int shop = tenant?.style ?? (lobby ? 7 : random.Next(7));
 
-                if (shop == previous && !lobby)
+                if (tenant == null && shop == previous && !lobby)
                 {
                     shop = (shop + 3) % 7;
                 }
 
                 previous = shop;
 
-                float glassHeight = 3.24f - foundation;
+                float glassHeight = windowTop - foundation;
                 var window = section + n * .063f + Up * (foundation + .5f * glassHeight);
                 var canopy = awnings[shop];
                 var choices = StoreNames[shop];
-                string title = lobby && !string.IsNullOrWhiteSpace(b.name) ?
-                    b.name : choices[random.Next(choices.Length)];
+                string title = tenant?.sign ?? (lobby && !string.IsNullOrWhiteSpace(b.name) ?
+                    b.name : choices[random.Next(choices.Length)]);
+                bool pale = tenant != null && tenant.style != 6 && (b.id + shop) % 3 == 0;
 
-                g.Box(cornice, section - side * (size * .5f) + n * .15f + Up * 2,
-                    new Vector3(.33f, 5.6f, .43f), rotation);
+                if (shopTop < -.18f)
+                {
+                    g.Panel(cornice, section + n * .042f + Up * (shopTop * .5f), side * size, Up * -shopTop, n);
+                }
+
+                float baseOfPost = Threshold(section - side * (size * .5f)) - .15f;
+
+                g.Box(cornice, section - side * (size * .5f) + n * .15f + Up * (baseOfPost * .5f),
+                    new Vector3(.33f, .16f - baseOfPost, .43f), rotation);
                 g.Panel(interiors[shop], window, side * width, Up * glassHeight, n);
+
+                if (setback > 1.5f && glassHeight > 1.45f)
+                {
+                    var light = window + n * .76f + Up * (.27f * glassHeight);
+
+                    Emit?.Invoke(StreetEmitter.Shop(light, n, shop));
+                }
+
+                ThresholdStep(g, section, side, n, width, foundation, rotation);
 
                 for (int j = -1; j <= 1; j++)
                 {
@@ -317,35 +375,39 @@ namespace SeoulDrive
 
                 for (int j = -1; j <= 1; j += 2)
                 {
-                    var handle = window + side * (width * .028f * j) + n * .115f - Up * .34f;
+                    var handle = section + side * (width * .028f * j) + n * .15f + Up * (foundation + 1.04f);
 
                     g.Box(mats.aluminium, handle, new Vector3(.032f, .68f, .036f), rotation);
                 }
 
-                g.Panel(canopy, topBoard, side * width, Up * 1.04f, n);
-                labels.Write(g, title, topBoard + n * .021f, side, Up, width * .85f, .67f);
+                ShopBoard(g, tenant, first, canopy, topBoard, n, side, width, pale, title);
 
-                if (lobby)
+                if (tenant != null && first)
                 {
-                    g.Box(mats.aluminium, section + n * 1.42f + Up * 3.14f,
+                    ShopWindow(g, tenant, window, side, n, width, canopy);
+                }
+
+                if (lobby && setback > 3)
+                {
+                    g.Box(mats.aluminium, section + n * 1.42f + Up * (windowTop - .1f),
                         new Vector3(size, .18f, 2.92f), rotation);
-                    g.Box(mats.Glow(0xffecd0), section + n * 2.45f + Up * 3.04f,
+                    g.Box(mats.Glow(0xffecd0), section + n * 2.45f + Up * (windowTop - .2f),
                         new Vector3(size * .82f, .026f, .096f), rotation);
                 }
-                else if (bay % 3 == 0 && b.near > 2)
+                else if ((tenant == null || first) && bay % 3 == 0 && setback > 2 && b.id % 4 != 1)
                 {
                     var sign = topBoard - side * (width * .46f) + n * .85f + Up * 1.83f;
-                    var label = shop == 1 || shop == 2 ? title : Perpendicular[shop];
+                    var label = tenant != null || shop == 1 || shop == 2 ? title : Perpendicular[shop];
 
                     ProjectingSign(g, sign, n, side, canopy, label);
                 }
             }
 
-            if (!string.IsNullOrWhiteSpace(b.name) && top - y > 27 && span > 11)
+            if (!string.IsNullOrWhiteSpace(b.name) && top - mid.y > 23 && span > 11)
             {
                 Vector3 nameplate = mid + n * .31f + Up * (top - mid.y - 3.75f);
 
-                labels.Write(g, b.name, nameplate, side, Up, span * .8f, 2.35f);
+                labels.Write(g, b.name, nameplate, side, Up, span * .8f, 2.35f, illuminated: true);
             }
         }
 

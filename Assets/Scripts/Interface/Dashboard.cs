@@ -102,7 +102,7 @@ namespace SeoulDrive
 
                 Block(rail, 34, 384, 199, 1, Border);
 
-                var restart = Button(rail, 18, 399, 232, 51, "", () => app.LoadCourse(sim.Nav.Route), 0x0b151f);
+                var restart = Button(rail, 18, 399, 232, 51, "", () => app.StartStage(sim.Nav.Route), 0x0b151f);
 
                 Label(restart.transform, "처음부터", 17, 0, 138, 51, 18, Hint, true);
                 Label(restart.transform, "Home", 148, 0, 65, 51, 15, Hint, true, End);
@@ -128,13 +128,15 @@ namespace SeoulDrive
                 BuildWheel();
                 BuildReport();
                 BuildHelp();
+                BuildMap();
+                BuildDeparture();
             }
 
             void ResumeOrRetry()
             {
                 if (Current == Page.Report)
                 {
-                    app.Retry();
+                    app.NextOrRetry();
                 }
                 else
                 {
@@ -168,8 +170,18 @@ namespace SeoulDrive
                 bool driving = next == Page.Driving || next == Page.Ready;
 
                 hud.gameObject.SetActive(driving);
-                shade.gameObject.SetActive(!driving && next != Page.Review);
-                menu.gameObject.SetActive(!driving && next != Page.Review);
+                bool overlay = !driving && next != Page.Review && next != Page.Preparing;
+
+                departure.gameObject.SetActive(next == Page.Preparing);
+                shade.gameObject.SetActive(overlay);
+                menu.gameObject.SetActive(overlay && next != Page.Map);
+                map.gameObject.SetActive(next == Page.Map);
+
+                if (next == Page.Map)
+                {
+                    OpenMap();
+                }
+
                 review.gameObject.SetActive(next == Page.Review);
                 courses.gameObject.SetActive(next == Page.Courses);
                 settings.gameObject.SetActive(next == Page.Options);
@@ -199,7 +211,9 @@ namespace SeoulDrive
 
                 if (next == Page.Report)
                 {
-                    continueCaption.text = "다시 도전";
+                    string following = app.series.Comparing ? "다음 시간대" : "다음 구간";
+
+                    continueCaption.text = app.OfferNext ? following : "다시 도전";
                 }
             }
 

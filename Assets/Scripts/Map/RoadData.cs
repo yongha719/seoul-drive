@@ -37,15 +37,25 @@ namespace SeoulDrive
     {
         public MapPoint a, b;
         public string id;
+        [NonSerialized] internal CrossingRefuge waiting;
+    }
+
+    [Serializable]
+    public struct PavedMedian
+    {
+        public float first, last;
     }
 
     [Serializable]
     public sealed class RoadData
     {
+        internal const string Source = "Assets/Editor/GeometrySource/Road.json";
+
         public PaintLine[] paint;
         public StreetObject[] markers;
         public Walk[] walks;
         public PaintLine[] islands;
+        public PavedMedian[] pavedMedians;
     }
 
     [Serializable]
@@ -53,7 +63,10 @@ namespace SeoulDrive
     {
         public long id;
         public string name, use;
+        public int built;
         public float levels, height, near, area;
+        public ShopUse[] trades;
+        public MapPoint[] front;
         public MapPoint[] p;
     }
 
@@ -61,7 +74,58 @@ namespace SeoulDrive
     public sealed class StreetPoint
     {
         public string kind, name;
+        public string station;
+        public string[] lines;
+        public int accessId;
+        public MapPoint access;
         public float x, z;
+    }
+
+    [Serializable]
+    internal sealed class Streetscape
+    {
+        [Serializable]
+        internal struct Tree
+        {
+            public float x;
+            public float z;
+            public int type;
+        }
+
+        [Serializable]
+        internal struct Rental
+        {
+            public int id;
+            public int capacity;
+            public float x;
+            public float z;
+        }
+
+        public Rental[] rentals;
+        public Tree[] trees;
+        public MapPoint[] walkSignals;
+    }
+
+    [Serializable]
+    internal sealed class ParkPlan
+    {
+        [Serializable]
+        internal struct Tree
+        {
+            public float x, z;
+            public int type;
+            public float scale;
+        }
+
+        public Tree[] trees;
+        public PaintLine[] walls;
+
+        internal static ParkPlan Read()
+        {
+            const string path = "Assets/Editor/GeometrySource/Parks.json";
+
+            return JsonUtility.FromJson<ParkPlan>(File.ReadAllText(path));
+        }
     }
 
     [Serializable]
@@ -69,6 +133,28 @@ namespace SeoulDrive
     {
         public Building[] buildings;
         public StreetPoint[] points;
+        [NonSerialized] internal Streetscape survey;
+
+        internal static City Source()
+        {
+            const string sources = "Assets/Editor/GeometrySource/";
+            var city = JsonUtility.FromJson<City>(File.ReadAllText(sources + "City.json"));
+
+            // The registry, shop join and parcel audit use the survey.
+            // Only the offline scene and its obstruction tests use the inset.
+            foreach (var site in city.buildings)
+            {
+                if (site.front != null && site.front.Length >= 3)
+                {
+                    site.p = site.front;
+                    site.front = null;
+                }
+            }
+
+            city.survey = JsonUtility.FromJson<Streetscape>(File.ReadAllText(sources + "Streetscape.json"));
+
+            return city;
+        }
     }
 
     public static class Plan
@@ -125,42 +211,83 @@ namespace SeoulDrive
 
     public sealed class Ground
     {
-        readonly int xOrigin, zOrigin, step, width, length;
-        readonly float[] heights;
-        readonly int minZ;
-        readonly float rowSize;
-        readonly float[][] strips;
+        readonly IRoadSurface terrain;
+        internal readonly RoadLayout Layout;
+        internal readonly Dictionary<string, ApproachPace[]> approaches;
+        EditorSidewalks sourceWalks;
+        internal WalkingSource Walkways { get; set; }
+
         public Vector2[][] Surfaces { get; private set; }
         public Vector2[][] Edges { get; private set; }
+        internal readonly FacilityIndex<Walk> Walks = new FacilityIndex<Walk>(48);
         public RoadData Road { get; }
         public LaneIndex Lines { get; }
+        public Neighborhood Area { get; }
+        public StreetIndex Streets { get; }
+        public BlockNetwork Blocks { get; }
+        internal BlockAtlas Circuits { get; }
+        public TransitData Transit { get; }
+        public LaneCatalog Guides { get; }
+        public CorridorFlows Flows { get; }
+        internal ParkingSpaces Parking { get; }
 
-        public Ground()
+        public Ground() : this(SurfaceGrid.Read())
         {
-            Road = JsonUtility.FromJson<RoadData>(Resources.Load<TextAsset>("Route/Road").text);
-            Lines = new LaneIndex(Road.paint);
+        }
 
-            using var stream = new MemoryStream(Resources.Load<TextAsset>("Route/Ground").bytes, false);
-            using var file = new BinaryReader(stream);
+        internal Ground(IRoadSurface terrain, RoadMarkings markings = null, BlockAtlas circuits = null)
+        {
+            this.terrain = terrain;
+            Layout = markings?.Layout;
+            approaches = markings?.Approaches ?? new Dictionary<string, ApproachPace[]>();
 
-            if (Encoding.ASCII.GetString(file.ReadBytes(4)) != "SD02")
+            Road = markings?.Road ?? JsonUtility.FromJson<RoadData>(File.ReadAllText(RoadData.Source));
+
+            foreach (var walk in Road.walks)
             {
-                throw new InvalidDataException("맵과 플레이어 버전이 다릅니다.");
+                Walks.Add(walk, walk.a.Position, walk.b.Position, 16);
             }
 
-            xOrigin = file.ReadInt32();
-            zOrigin = file.ReadInt32();
-            step = file.ReadInt32();
-            width = file.ReadInt32();
-            length = file.ReadInt32();
-            heights = ReadFloats(file, width * length);
-            minZ = file.ReadInt32();
-            rowSize = file.ReadSingle();
-            strips = new float[file.ReadInt32()][];
-
-            for (int i = 0; i < strips.Length; i++)
+            Lines = markings?.Lines ?? new LaneIndex(Road.paint);
+            Area = JsonUtility.FromJson<Neighborhood>(Resources.Load<TextAsset>("Route/Neighborhood").text);
+            if (circuits == null)
             {
-                strips[i] = ReadFloats(file, file.ReadInt32());
+                Blocks = BlockNetwork.Read(SourceHumps);
+                circuits = new BlockAtlas(Blocks);
+            }
+
+            Circuits = circuits;
+            Guides = LaneCatalog.Read(Road);
+            Streets = new StreetIndex(Area, Guides.avenues);
+            Flows = CorridorFlows.Read();
+            Parking = new ParkingSpaces();
+
+            Transit = TransitData.Read(this);
+        }
+
+        internal void Sidewalks(Vector2 eye, List<WalkingStrip> paths)
+        {
+            if (terrain is SurfaceTiles streamed)
+            {
+                streamed.Sidewalks(eye, paths);
+
+                return;
+            }
+
+            sourceWalks ??= new EditorSidewalks(Walkways ?? WalkingSource.Read());
+            sourceWalks.Sidewalks(eye, paths);
+        }
+
+        // Only the editor needs the triangulated source. The installed player
+        // loads baked street geometry inside the visual streaming radius.
+        internal void LoadTopology()
+        {
+            using var stream = File.OpenRead("Assets/Editor/GeometrySource/Topology.bytes");
+            using var file = new BinaryReader(stream);
+
+            if (Encoding.ASCII.GetString(file.ReadBytes(4)) != "ST01")
+            {
+                throw new InvalidDataException("도로 메시 형식이 일치하지 않습니다.");
             }
 
             Surfaces = ReadGeometry(file);
@@ -170,16 +297,6 @@ namespace SeoulDrive
             {
                 throw new InvalidDataException("도로 데이터 크기가 일치하지 않습니다.");
             }
-        }
-
-        static float[] ReadFloats(BinaryReader file, int count)
-        {
-            var output = new float[count];
-            int size = count * sizeof(float);
-
-            Buffer.BlockCopy(file.ReadBytes(size), 0, output, 0, size);
-
-            return output;
         }
 
         static Vector2[][] ReadGeometry(BinaryReader file)
@@ -205,17 +322,28 @@ namespace SeoulDrive
             Edges = null;
         }
 
-        public float Height(Vector2 pos)
+        internal void AttachPace(TrafficPath path)
         {
-            float x = Mathf.Clamp((pos.x - xOrigin) / step, 0, width - 1.01f);
-            float z = Mathf.Clamp((pos.y - zOrigin) / step, 0, length - 1.01f);
-            int i = (int)z * width + (int)x;
-            float tx = x - (int)x;
-            float lower = Mathf.LerpUnclamped(heights[i], heights[i + 1], tx);
-            float upper = Mathf.LerpUnclamped(heights[i + width], heights[i + width + 1], tx);
+            string key = path.alleyKey ?? path.name;
 
-            return Mathf.LerpUnclamped(lower, upper, z - (int)z);
+            if (!approaches.TryGetValue(key, out var sections) && SourceHumps != null)
+            {
+                sections = ApproachPace.Scan(SourceHumps, path.length, path.At);
+                approaches.Add(key, sections);
+            }
+
+            path.humps = sections ?? Array.Empty<ApproachPace>();
         }
+
+        internal HumpMap SourceHumps => (terrain as SurfaceGrid)?.Humps;
+        internal float Rise(Vector2 pos) => terrain.Rise(pos);
+
+        internal void Roll(Vehicle car, float dt)
+        {
+            car.Ride.Step(terrain, car.Position, car.Forward, dt);
+        }
+
+        public float Height(Vector2 pos) => terrain.Height(pos);
 
         public float Grade(Vector2 pos, Vector2 direction)
         {
@@ -239,20 +367,11 @@ namespace SeoulDrive
             return Quaternion.LookRotation(direction, Up(pos));
         }
 
-        public bool Paved(Vector2 pos)
+        internal bool NearCrosswalk(Vector2 point, float margin)
         {
-            int row = Mathf.RoundToInt((pos.y - minZ) / rowSize);
-
-            if (row < 0 || row >= strips.Length)
+            foreach (var walk in Walks.At(point))
             {
-                return false;
-            }
-
-            float[] xs = strips[row];
-
-            for (int i = 1; i < xs.Length; i += 2)
-            {
-                if (pos.x >= xs[i - 1] && pos.x <= xs[i])
+                if (Plan.DistanceTo(walk.a.Position, walk.b.Position, point) < margin)
                 {
                     return true;
                 }
@@ -260,6 +379,8 @@ namespace SeoulDrive
 
             return false;
         }
+
+        public bool Paved(Vector2 pos) => terrain.Paved(pos);
 
         public bool Fits(Vector2 center, Vector2 forward)
         {
@@ -269,139 +390,6 @@ namespace SeoulDrive
 
             return Paved(front - side) && Paved(front + side)
                 && Paved(rear - side) && Paved(rear + side);
-        }
-    }
-
-    public sealed class LaneIndex
-    {
-        public readonly struct Stripe
-        {
-            public readonly Vector2 a, b, axis;
-            public readonly int kind;
-            public readonly bool solid;
-
-            public Stripe(PaintLine paint, int i)
-            {
-                a = paint.p[i - 1].Position;
-                b = paint.p[i].Position;
-                axis = (b - a).normalized;
-                kind = paint.k;
-                solid = kind == 8 || kind == 1 || (kind == 6 && paint.sub == 1);
-            }
-        }
-
-        public struct Lane
-        {
-            public float left, right;
-            public bool HasBoth => left < 5.2f && right < 5.2f && left + right > 2.10f;
-            public float Deviation => (left - right) * .5f;
-            public float Width => left + right;
-        }
-
-        const int Size = 16;
-        readonly Dictionary<Vector2Int, List<Stripe>> sections = new Dictionary<Vector2Int, List<Stripe>>();
-
-        static Vector2Int Cell(Vector2 p)
-        {
-            return Vector2Int.FloorToInt(p / Size);
-        }
-
-        public LaneIndex(PaintLine[] data)
-        {
-            foreach (var paint in data)
-            {
-                if (paint.k == 4 || paint.k == 12 || paint.k == 15)
-                {
-                    continue;
-                }
-
-                for (int i = 1; i < paint.p.Length; i++)
-                {
-                    var line = new Stripe(paint, i);
-                    var min = Cell(Vector2.Min(line.a, line.b) - Vector2.one * 6);
-                    var max = Cell(Vector2.Max(line.a, line.b) + Vector2.one * 6);
-
-                    for (int x = min.x; x <= max.x; x++)
-                    {
-                        for (int z = min.y; z <= max.y; z++)
-                        {
-                            var key = new Vector2Int(x, z);
-
-                            if (!sections.TryGetValue(key, out var list))
-                            {
-                                list = new List<Stripe>();
-                                sections.Add(key, list);
-                            }
-
-                            list.Add(line);
-                        }
-                    }
-                }
-            }
-        }
-
-        public Lane Measure(Vector2 center, Vector2 forward)
-        {
-            var result = new Lane { left = 99, right = 99 };
-
-            if (!sections.TryGetValue(Cell(center), out var items))
-            {
-                return result;
-            }
-
-            foreach (var line in items)
-            {
-                if (Mathf.Abs(Vector2.Dot(line.axis, forward)) < .85f)
-                {
-                    continue;
-                }
-
-                var a = line.a - center;
-                var b = line.b - center;
-                float before = Vector2.Dot(forward, a);
-                float after = Vector2.Dot(forward, b);
-
-                if (before * after > 0 || Mathf.Abs(after - before) < .0001f)
-                {
-                    continue;
-                }
-
-                var hit = Vector2.Lerp(a, b, -before / (after - before));
-                float offset = Vector2.Dot(Plan.Right(forward), hit);
-
-                if (offset < 0)
-                {
-                    result.left = Mathf.Min(result.left, -offset);
-                }
-                else
-                {
-                    result.right = Mathf.Min(result.right, offset);
-                }
-            }
-
-            return result;
-        }
-
-        public bool Crossed(Vector2 oldPosition, Vector2 newPosition, out Stripe crossing)
-        {
-            crossing = default;
-
-            if (!sections.TryGetValue(Cell(newPosition), out var items))
-            {
-                return false;
-            }
-
-            foreach (var line in items)
-            {
-                if (Plan.Crosses(oldPosition, newPosition, line.a, line.b))
-                {
-                    crossing = line;
-
-                    return true;
-                }
-            }
-
-            return false;
         }
     }
 }

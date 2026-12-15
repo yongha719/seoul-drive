@@ -100,7 +100,11 @@ def bay(index):
         draw.rectangle((x + 2, 146, x + 101, 267), "#405158")
 
     font = ImageFont.truetype(str(FONT), 27)
-    draw.text((514, 212), title, fill="#e5e2d9", font=font, anchor="mm")
+    if index == 7:
+        draw.text((514, 212), title, fill="#e5e2d9", font=font, anchor="mm")
+    else:
+        draw.rectangle((481, 190, 542, 230), "#d5d5ce")
+        draw.text((511, 210), "OPEN", fill="#213138", font=ImageFont.truetype(str(FONT), 16), anchor="mm")
     draw.rectangle((0, 285, 1024, 298), trim)
 
     for x in (0, 248, 389, 511, 636, 771, 1014):

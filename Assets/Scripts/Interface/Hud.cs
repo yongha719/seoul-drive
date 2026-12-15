@@ -9,7 +9,8 @@ namespace SeoulDrive
         {
             RectTransform guidance, speed, coach, tutorial, caution, meter;
             Text roadName, upcoming, distance, km, gear, limit, note, startTip, device, gasLabel, stopLabel;
-            Text signalCaption, gapValue, laneValue, steering, status, trip;
+            Text signalCaption, laneHint, gapValue, laneValue, steering, status, trip;
+            RectTransform arrowLamp;
             Image speedRing, leftLed, rightLed, gas, brake, position, glow;
             Image[] signalLights;
             RectTransform straight, rightTurn;
@@ -26,7 +27,9 @@ namespace SeoulDrive
                 Line(straight, 39, 54, 39, 23, 5, Accent);
                 Line(straight, 39, 21, 26, 35, 5, Accent);
                 Line(straight, 39, 21, 52, 35, 5, Accent);
-                rightTurn = Rect(directions, "우회전", 0, 0, 78, 78);
+                rightTurn = Rect(directions, "회전", 0, 0, 78, 78);
+                rightTurn.pivot = new Vector2(.5f, .5f);
+                rightTurn.anchoredPosition = new Vector2(39, -39);
                 Line(rightTurn, 25, 57, 25, 32, 5, Accent);
                 Line(rightTurn, 23, 32, 56, 32, 5, Accent);
                 Line(rightTurn, 56, 32, 43, 19, 5, Accent);
@@ -35,14 +38,29 @@ namespace SeoulDrive
                 upcoming = Label(guidance, "", 105, 37, 196, 30, 23, White, true);
                 distance = Label(guidance, "", 105, 68, 196, 22, 16, Hint);
 
+                foreach (var value in new[] { upcoming, distance })
+                {
+                    value.resizeTextForBestFit = true;
+                    value.resizeTextMinSize = 14;
+                    value.resizeTextMaxSize = value.fontSize;
+                    value.horizontalOverflow = HorizontalWrapMode.Wrap;
+                    value.verticalOverflow = VerticalWrapMode.Truncate;
+                }
+
                 coach = Card(hud, 30, 139, 322, 52, Black, .87f).rectTransform;
                 signalLights = new[]
                 {
-                    Dot(coach, 17, 18, 15, Border),
-                    Dot(coach, 38, 18, 15, Border),
-                    Dot(coach, 59, 18, 15, Border),
+                    Dot(coach, 15, 18, 15, Border),
+                    Dot(coach, 36, 18, 15, Border),
+                    Dot(coach, 78, 18, 15, Border),
                 };
-                signalCaption = Label(coach, "", 94, 0, 211, 52, 18, White, true);
+                Dot(coach, 57, 18, 15, Border);
+                arrowLamp = Rect(coach, "좌회전 신호", 56, 17, 17, 17);
+                Line(arrowLamp, 2, 8.5f, 15, 8.5f, 2.8f, Accent);
+                Line(arrowLamp, 2, 9, 8, 3, 2.8f, Accent);
+                Line(arrowLamp, 2, 8, 8, 14, 2.8f, Accent);
+                signalCaption = Label(coach, "", 105, 0, 207, 52, 17, White, true);
+                laneHint = Label(coach, "", 16, 45, 290, 24, 16, Accent, true);
 
                 speed = Card(hud, 30, 757, 288, 111, Black, .89f).rectTransform;
                 speedRing = Dot(speed, 16, 24, 62, 0xde4144);
@@ -110,7 +128,7 @@ namespace SeoulDrive
                 bool opening = Current == Page.Ready;
                 bool show = app.hud;
                 bool coachOn = show && Prefs.showCoach && sim.Next != null && sim.StopDistance < 240;
-                bool turning = sim.Nav.UntilTurn < 190;
+                bool turning = sim.Nav.ShowTurn;
                 bool adjusted = Prefs.fov < 55 || Prefs.seat != 0 || Prefs.back != 0;
                 bool dial = show && (Prefs.camera != View.Cabin || Prefs.gauges || opening || adjusted);
                 bool instruments = show && Prefs.gauges && !opening;
@@ -119,6 +137,7 @@ namespace SeoulDrive
                 Set(guidance, show);
                 Set(straight, !turning);
                 Set(rightTurn, turning);
+                rightTurn.localScale = sim.Nav.Turn < 0 ? new Vector3(-1, 1, 1) : Vector3.one;
                 Set(speed, dial);
                 Set(tutorial, opening && show);
                 Set(coach, coachOn);
@@ -143,6 +162,15 @@ namespace SeoulDrive
                 distance.text = turning
                     ? $"{Metres(sim.Nav.UntilTurn)} 후 우회전"
                     : $"남은 거리   {Metres(sim.Nav.Remaining)}";
+
+                if (sim.Nav.Free)
+                {
+                    FreeGuidance(turning);
+                }
+                else if (app.series.Active)
+                {
+                    roadName.text = app.series.Progress;
+                }
 
                 if (sim.Nav.Course.Drill)
                 {
@@ -210,19 +238,86 @@ namespace SeoulDrive
 
             void UpdateSignal()
             {
-                LightState state = sim.Next.At(sim.Clock);
+                StopGate signal = sim.Next;
+                LightState state = signal.At(sim.Clock);
+                bool ending = state == LightState.Red && signal.node.LeftClearance(signal.approach, sim.Clock);
+                bool amber = state == LightState.Yellow || ending;
                 string title = state switch
                 {
-                    LightState.Green => "진행",
+                    LightState.Green => sim.Next.LeftAt(sim.Clock) ? "직진·좌회전" : "진행",
                     LightState.Yellow => "황색",
                     LightState.Left => "좌회전",
                     _ => "정지",
                 };
 
-                signalCaption.text = $"{title}     정지선   {Metres(sim.StopDistance)}";
+                Set(arrowLamp, signal.LeftAt(sim.Clock));
+                signalCaption.text = $"{title}    정지선   {Metres(sim.StopDistance)}";
                 signalLights[0].color = Color(state == LightState.Red || state == LightState.Left ? Red : Border);
-                signalLights[1].color = Color(state == LightState.Yellow ? 0xffc456 : Border);
+                signalLights[1].color = Color(amber ? 0xffc456 : Border);
                 signalLights[2].color = Color(state == LightState.Green ? Accent : Border);
+
+                var lane = sim.Traffic.ApproachLane(sim.User.Position, signal);
+                bool visible = lane.Incoming > 0 && !sim.User.Reverse;
+
+                coach.sizeDelta = new Vector2(322, visible ? 80 : 52);
+                laneHint.enabled = visible;
+
+                if (visible)
+                {
+                    laneHint.color = Color(lane.Outgoing == 0 ? Orange : Accent);
+                    laneHint.text = lane switch
+                    {
+                        { UTurnOnly: true } => "유턴 전용   ·   보행 신호 시",
+                        { LeftOnly: true } => "1차로   ·   좌회전 전용",
+                        { RightOnly: true } => $"{lane.Incoming}차로   ·   우회전 전용",
+                        _ => $"{lane.Incoming}차로 직진   →   교차로 건너 {lane.Outgoing}차로",
+                    };
+                }
+            }
+
+            void FreeGuidance(bool turning)
+            {
+                var guide = sim.Nav.Guide;
+                string label = sim.Nav.OneWay ? "일방통행" : Commute.Label(sim.Traffic.Density);
+
+                if (!guide.Active)
+                {
+                    roadName.text = "자유 주행   ·   " + label;
+                    upcoming.text = sim.Nav.Road;
+
+                    var bay = guide.Target.Bay;
+
+                    if (guide.Reached && bay != null && (sim.User.Position - bay.Point).sqrMagnitude < 27 * 27)
+                    {
+                        float along = Vector2.Dot(bay.Point - sim.User.Position, bay.Axis);
+
+                        upcoming.text = guide.Destination;
+                        distance.text = Mathf.Abs(along) < 1
+                            ? "주차면 옆    ·    정차 후 V 후진"
+                            : $"빈자리   {(along > 0 ? "앞" : "뒤")} {Mathf.Abs(along):F1} m   ·   정차 후 V";
+
+                        return;
+                    }
+
+                    distance.text = guide.Reached
+                        ? "목적지 도착   ·   G  지도"
+                        : $"{sim.User.Odometer / 1000:F2} km    ·    G  지도";
+
+                    return;
+                }
+
+                string direction = sim.Nav.Turn < 0 ? "좌회전" : "우회전";
+
+                roadName.text = sim.Nav.Road + (sim.Nav.OneWay ? "   ·   일방통행" : "");
+                upcoming.text = turning ? sim.Nav.DisplayStreet : guide.Destination;
+                distance.text = turning
+                    ? $"{Metres(guide.UntilTurn)} 후 {direction}"
+                    : $"{Metres(guide.Remaining)} 남음   ·   G  지도";
+
+                if (guide.OffPath)
+                {
+                    distance.text = "경로 이탈   ·   G  지도";
+                }
             }
 
             void UpdateNotice(bool enabled)
@@ -240,9 +335,16 @@ namespace SeoulDrive
                     title = "횡단보도에 보행자가 있습니다";
                     color = Orange;
                 }
+                else if (sim.Nav.Free && !float.IsInfinity(sim.RoadEnd) && title.Length == 0)
+                {
+                    title = $"앞쪽 도로 끝까지 약 {sim.RoadEnd:F0} m   ·   G 지도";
+                    color = Orange;
+                }
                 else if (sim.User.Kph > sim.Nav.Limit + 2 && title.Length == 0)
                 {
-                    title = sim.Nav.Limit == 30 ? "어린이 보호구역   30 km/h" : "제한속도   50 km/h";
+                    title = sim.Nav.Local
+                        ? "이면도로 주행 기준   30 km/h"
+                        : $"주행 기준   {sim.Nav.Limit} km/h";
                     color = Orange;
                 }
                 else if (sim.TimeGap < 1 && sim.User.Kph > 15 && title.Length == 0)

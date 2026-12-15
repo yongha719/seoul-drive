@@ -10,6 +10,8 @@ from pathlib import Path
 import shapefile
 from pyproj import Transformer
 
+from region import FACILITIES
+
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "SourceData"
 PROJECTION = Transformer.from_crs("EPSG:4326", "EPSG:5186", always_xy=True)
@@ -130,6 +132,11 @@ def cache_regions(names):
     regions = {}
 
     for name in names:
+        if name == "central":
+            regions[name] = FACILITIES
+
+            continue
+
         lon, lat, dx, dy = AREAS[name]
         x, y = PROJECTION.transform(lon, lat)
         regions[name] = (x - dx, y - dy, x + dx, y + dy)
@@ -162,4 +169,4 @@ def cache_regions(names):
 if __name__ == "__main__":
     import sys
 
-    cache_regions(sys.argv[1:] or list(AREAS))
+    cache_regions(sys.argv[1:] or ["central"])

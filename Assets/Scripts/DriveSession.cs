@@ -5,7 +5,7 @@ namespace SeoulDrive
 {
     public enum Page
     {
-        Ready, Driving, Courses, Wheel, Options, Report, Help, Review,
+        Ready, Driving, Courses, Wheel, Options, Report, Help, Review, Map, Preparing,
     }
 
     [Serializable]
@@ -13,12 +13,14 @@ namespace SeoulDrive
     {
         public View camera;
         public TrafficDensity density = TrafficDensity.Normal;
+        public int departure;
         public int fov = 57;
         public int seat;
         public int back;
         public int motion = 80;
         public int volume = 55;
         public int exposure;
+        public CitySky lighting;
         public bool high = true;
         public bool showCoach = true;
         public bool lowerGuidance = true;
@@ -54,6 +56,8 @@ namespace SeoulDrive
     {
         readonly DriverInput input = new DriverInput();
         Preferences options;
+        readonly DriveSeries series = new DriveSeries();
+        bool OfferNext => series.HasNext && sim.Result == RunEnd.Finished;
         Dashboard ui;
         Soundscape audioScene;
         Page page;
@@ -73,11 +77,18 @@ namespace SeoulDrive
         void StartSession()
         {
             options = validating ? new Preferences() : Preferences.Read();
+            options.departure = Mathf.Clamp(options.departure, 0, Departure.All.Length - 1);
+
+            if (options.lighting < CitySky.Automatic || options.lighting > CitySky.Predawn)
+            {
+                options.lighting = CitySky.Automatic;
+            }
+
             ui = new Dashboard(this);
             audioScene = gameObject.AddComponent<Soundscape>();
 
             Configure();
-            LoadCourse(preview ? Route.Loop : Route.East);
+            LoadCourse(preview ? Route.Loop : Route.Free);
             running = true;
         }
 
@@ -107,6 +118,11 @@ namespace SeoulDrive
         {
             bool starting = page == Page.Ready && next == Page.Driving;
 
+            if (next == Page.Report && series.Comparing)
+            {
+                series.Finish(sim.Result, sim.Split);
+            }
+
             page = next;
             prompt = notice;
             accumulator = 0;
@@ -131,15 +147,67 @@ namespace SeoulDrive
 
         void LoadCourse(Route route)
         {
-            var previous = sim.Traffic;
+            series.Leave();
+            StartStage(route);
+        }
 
-            sim.New(route, options.density);
+        void BeginSeries()
+        {
+            series.Begin(options.density);
+            StartStage(series.Current);
+        }
+
+        void BeginComparison(Route route)
+        {
+            series.BeginComparison(route, options.density);
+            StartStage(series.Current);
+        }
+
+        void NextOrRetry()
+        {
+            if (series.Next(sim.Result))
+            {
+                StartStage(series.Current);
+
+                return;
+            }
+
+            Retry();
+        }
+
+        void StartTrip(DrivePlan plan)
+        {
+            options.departure = plan.Start;
+            Configure(true);
+            series.Leave();
+            StartStage(Route.Free, plan);
+        }
+
+        void StartStage(Route route, DrivePlan plan = null)
+        {
+            var previous = sim.Traffic;
+            var density = series.Active ? series.Density : options.density;
+
+            if (route == Route.Free)
+            {
+                BeginDeparture(density, plan);
+
+                return;
+            }
+
+            if (series.Comparing)
+            {
+                series.RestartStage();
+                sim.StartRecorded(route, density, 0, 0);
+            }
+            else
+            {
+                sim.New(route, density, options.departure);
+            }
 
             if (sim.Traffic != previous)
             {
                 fleet.ResetCars();
-                live = new ScenePose(sim.Traffic.Cars.Count);
-                tape = new ReviewTape(sim);
             }
 
             FreshStart();
@@ -147,6 +215,13 @@ namespace SeoulDrive
 
         void Retry()
         {
+            if (series.Comparing && sim.Result == RunEnd.Finished)
+            {
+                StartStage(series.Current);
+
+                return;
+            }
+
             sim.Restore();
             FreshStart();
         }
@@ -234,6 +309,18 @@ namespace SeoulDrive
                 return;
             }
 
+            if (page == Page.Preparing)
+            {
+                if (Press(KeyCode.F1))
+                {
+                    ToggleAfterDeparture();
+                }
+
+                AdvanceDeparture();
+
+                return;
+            }
+
             float dt = Mathf.Min(.125f, Time.unscaledDeltaTime);
 
             input.Poll(page == Page.Driving, sim.User);
@@ -258,6 +345,11 @@ namespace SeoulDrive
             }
 
             HandleKeys();
+
+            if (page == Page.Preparing)
+            {
+                return;
+            }
 
             if (InCar)
             {
@@ -297,6 +389,35 @@ namespace SeoulDrive
             if (page == Page.Review)
             {
                 ReviewKeys(confirm);
+
+                return;
+            }
+
+            if (page == Page.Map)
+            {
+                if (Press(KeyCode.G) || Press(KeyCode.Escape) || confirm)
+                {
+                    CloseMap();
+                }
+                else if (Input.mouseScrollDelta.y != 0)
+                {
+                    ui.ZoomAt(Input.mouseScrollDelta.y > 0 ? 1 : -1, Input.mousePosition);
+                }
+                else if (Press(KeyCode.Equals) || Hat(90))
+                {
+                    ui.Zoom(1);
+                }
+                else if (Press(KeyCode.Minus) || Hat(270))
+                {
+                    ui.Zoom(-1);
+                }
+
+                return;
+            }
+
+            if (Press(KeyCode.G) && (InCar || page == Page.Courses))
+            {
+                ShowMap();
 
                 return;
             }
@@ -347,18 +468,53 @@ namespace SeoulDrive
 
             if (page == Page.Courses)
             {
+                if (Press(KeyCode.LeftArrow) || Hat(270))
+                {
+                    ui.CycleTime(-1);
+                }
+                else if (Press(KeyCode.RightArrow) || Hat(90))
+                {
+                    ui.CycleTime(1);
+                }
+
+                if (Press(KeyCode.Tab))
+                {
+                    ui.ChangeCategory();
+                }
+
+                if (Press(KeyCode.Alpha0))
+                {
+                    BeginSeries();
+
+                    return;
+                }
+
                 for (int i = 0; i < Course.All.Length; i++)
                 {
                     if (Press((KeyCode)((int)KeyCode.Alpha1 + i)))
                     {
-                        LoadCourse((Route)i);
+                        if (ui.ComparisonTab && i < 3)
+                        {
+                            BeginComparison((Route)i);
+                        }
+                        else
+                        {
+                            LoadCourse((Route)i);
+                        }
 
                         return;
                     }
                 }
             }
 
-            if (retry || confirm && page == Page.Report)
+            if (confirm && page == Page.Report)
+            {
+                NextOrRetry();
+
+                return;
+            }
+
+            if (retry)
             {
                 Retry();
 
@@ -367,7 +523,7 @@ namespace SeoulDrive
 
             if (Press(KeyCode.Home))
             {
-                LoadCourse(sim.Nav.Route);
+                StartStage(sim.Nav.Route);
 
                 return;
             }
@@ -427,12 +583,12 @@ namespace SeoulDrive
                 sim.Signal(1);
             }
 
-            if (Press(KeyCode.X))
+            if (Press(KeyCode.X) || UsingWheel && input.Tapped(Bindings.hazards))
             {
                 sim.Signal(2);
             }
 
-            if (Press(KeyCode.V))
+            if (Press(KeyCode.V) || UsingWheel && input.Tapped(Bindings.shift))
             {
                 sim.Shift();
             }
@@ -566,8 +722,15 @@ namespace SeoulDrive
         void OnDestroy()
         {
             Application.logMessageReceived -= FailCheckOnException;
+            departureSteps?.Dispose();
             input.Dispose();
+            scenery?.Dispose();
+            signals?.Release();
+            terrain?.Dispose();
+            navigation?.Dispose();
+            circuits?.Dispose();
             view?.Dispose();
+            charts?.Dispose();
         }
     }
 }

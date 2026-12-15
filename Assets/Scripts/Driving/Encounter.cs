@@ -78,7 +78,9 @@ namespace SeoulDrive
             pedestrianSpeed = mixed ? random.Next(18, 24) * .1f : 2.05f;
             triggerStation = Kind == Incident.Crossing ? 2384 : 2210;
             targetIndex = 1;
-            earliest = mixed ? random.Next(510, 1325) : 2144;
+            int searchEnd = Kind == Incident.SuddenStop ? 890 : 1325;
+
+            earliest = mixed ? random.Next(510, searchEnd) : 2144;
 
             if (request == Incident.None)
             {
@@ -92,7 +94,7 @@ namespace SeoulDrive
                 return;
             }
 
-            if (!mixed || user.Position.y > 1910)
+            if (!mixed)
             {
                 SetScene(traffic, user);
             }
@@ -107,14 +109,29 @@ namespace SeoulDrive
 
             approaching = true;
             bool crossing = Kind == Incident.Crossing;
+            float at = crossing ? 2369.1f : Mathf.Max(2110, user.Position.y) + 28;
+
+            if (mixed)
+            {
+                // The encounter is beyond Seolleung Station. Track the same
+                // stream across the junction, even when lane numbers change.
+                var current = traffic.EastLane(targetIndex);
+                var link = current.AtGate(current.NextGate(user.Nose));
+
+                if (link != null && link.to.At(link.exit).y < at)
+                {
+                    targetIndex = link.to.mainIndex / 2;
+                }
+            }
+
             int alongside = targetIndex < 3 ? targetIndex + 1 : targetIndex - 1;
             int laneNumber = crossing ? 3 : Kind == Incident.CutIn ? alongside : targetIndex;
             var lane = traffic.EastLane(laneNumber);
-            float at = crossing ? 2369.1f : Mathf.Max(2110, user.Position.y) + 28;
 
             foreach (var car in traffic.Cars)
             {
-                if ((car.lane != lane && car.initial != lane) || crossing != (car.kind == BodyKind.Bus))
+                if (car.kind == BodyKind.Scooter || (car.lane != lane && car.initial != lane) ||
+                    crossing != (car.kind == BodyKind.Bus))
                 {
                     continue;
                 }
@@ -147,7 +164,7 @@ namespace SeoulDrive
                 if (car != Actor && inWay && car.pos.y > user.Position.y + visibleDistance && car.pos.y < at + 88)
                 {
                     car.Restore();
-                    car.Locate(-35 - car.color * 11);
+                    car.Locate(car.lane.entryOffset - 35 - car.color * 11);
                     car.speed = 0;
                 }
             }
@@ -201,14 +218,21 @@ namespace SeoulDrive
 
                 targetIndex = NearestLane(traffic, user);
 
-                if (Kind != Incident.Crossing && time >= nextSearch)
+                if (Kind != Incident.Crossing)
                 {
-                    nextSearch = time + .1f;
-
-                    if (FindInTraffic(traffic, user, time))
+                    // Take an opportunity in the visible traffic. Never park
+                    // a substitute lead vehicle while waiting for the player.
+                    if (user.Position.y > 2540)
                     {
-                        return;
+                        Release(true);
                     }
+                    else if (time >= nextSearch)
+                    {
+                        nextSearch = time + .1f;
+                        FindInTraffic(traffic, user, time);
+                    }
+
+                    return;
                 }
 
                 if (user.Position.y < 1810)
@@ -284,12 +308,13 @@ namespace SeoulDrive
             int neighbour = targetIndex == 0 ? 1 : targetIndex - 1;
             TrafficPath next = traffic.EastLane(neighbour);
 
-            foreach (var car in traffic.Cars)
+            foreach (var car in traffic.Around(user.Position))
             {
                 float gap = car.pos.y - car.halfLength - user.Nose.y;
 
                 if (car.lane != lane || !car.visible || car.kind == BodyKind.Bus ||
-                    car.assigned || car.destination != null || car.turn != null || car.cooldown > 0 ||
+                    car.kind == BodyKind.Scooter ||
+                    car.assigned || car.service != null || car.destination != null || car.turn != null || car.cooldown > 0 ||
                     car.speed < 7 || gap < 10 || gap > 30 ||
                     !traffic.CanCrossAt(car, next) || !traffic.SpaceFor(car, next, user, 10, 8, out _))
                 {
@@ -305,29 +330,37 @@ namespace SeoulDrive
 
         bool FindInTraffic(Traffic traffic, Vehicle user, float time)
         {
-            if (user.Speed < 7 || user.Speed > 16)
+            bool merging = Kind == Incident.CutIn;
+            bool queue = user.Speed < 7.8f;
+            float minimumSpeed = merging ? 2.6f : 4.8f;
+
+            if (user.Speed < minimumSpeed || user.Speed > 16)
             {
                 return false;
             }
 
             var lane = traffic.EastLane(targetIndex);
             var gate = lane.NextGate(user.Nose);
-            bool merging = Kind == Incident.CutIn;
-            float minimumGap = merging ? Mathf.Max(9, user.Speed) : user.Speed * 1.26f;
-            float maximumGap = threshold + (merging ? 11 : 6);
-            float maximumDifference = merging ? 4.5f : 3.3f;
+            float minimumGap = merging
+                ? Mathf.Max(queue ? 6.5f : 9, user.Speed)
+                : Mathf.Max(8, user.Speed * 1.15f);
+            float maximumGap = merging ? threshold + 11 : Mathf.Max(threshold + 6, user.Speed * 2.25f);
+            float maximumDifference = queue ? 2.9f : merging ? 4.5f : 3.3f;
 
-            if (gate == null || gate.Distance(user.Nose) < 117 || traffic.NearJunction(user.Position))
+            float reserve = merging ? (queue ? 70 : 117) : 43 + user.Speed * 3;
+
+            if (gate == null || gate.Distance(user.Nose) < reserve || traffic.NearJunction(user.Position))
             {
                 return false;
             }
 
-            foreach (var car in traffic.Cars)
+            foreach (var car in traffic.Around(user.Position))
             {
                 float gap = car.pos.y - car.halfLength - user.Nose.y;
 
-                if (!car.visible || !car.lane.main || car.lane.axis.y < 0 || car.turn != null ||
-                    car.destination != null || car.kind == BodyKind.Bus || car.speed < 6 ||
+                if (!car.visible || !car.lane.main || car.lane.axis.y < 0 || car.turn != null || car.service != null ||
+                    car.destination != null || car.kind == BodyKind.Bus || car.kind == BodyKind.Scooter ||
+                    car.speed < (queue ? 2.4f : 6) ||
                     gap < minimumGap || gap > maximumGap ||
                     Mathf.Abs(car.speed - user.Speed) > maximumDifference)
                 {
@@ -340,18 +373,26 @@ namespace SeoulDrive
                     // then check both neighbours and the player's closing speed independently.
                     float projectedGap = gap + (car.speed - user.Speed) * 1.8f;
 
-                    if (projectedGap < 8 || projectedGap > 29 ||
+                    float margin = queue ? 4.8f : 7;
+
+                    if (projectedGap < (queue ? 6 : 8) || projectedGap > (queue ? 17 : 29) ||
                         car.lane == lane || Mathf.Abs(user.Position.x - car.pos.x) > 4.4f ||
-                        !traffic.CanCrossAt(car, lane) || !traffic.SpaceFor(car, lane, user, 7, 7, out _))
+                        !traffic.CanCrossAt(car, lane) || !traffic.SpaceFor(car, lane, user, margin, margin, out _))
                     {
                         continue;
                     }
 
-                    car.Merge(lane, .78f, 2.73f);
-                    car.speedCap = Mathf.Max(5.6f, user.Speed * .72f);
+                    car.Merge(lane, queue ? 1.16f : .78f, queue ? 3.53f : 2.73f);
+                    car.speedCap = queue ? user.Speed + .25f : Mathf.Max(5.6f, user.Speed * .72f);
                 }
                 else if (car.lane == lane)
                 {
+                    if (car.speed < 4.4f || car.acceleration < -1 || car.lane.inner != null ||
+                        HasInterveningCar(traffic, user, car))
+                    {
+                        continue;
+                    }
+
                     car.emergencyBrake = true;
                 }
                 else
@@ -370,6 +411,24 @@ namespace SeoulDrive
             if (merging && !leadChangingLane && gate.Distance(user.Nose) > 153)
             {
                 TryOpenGap(traffic, lane, user);
+            }
+
+            return false;
+        }
+
+        static bool HasInterveningCar(Traffic traffic, Vehicle user, TrafficCar front)
+        {
+            foreach (var other in traffic.Around(user.Position))
+            {
+                if (other == front || !other.visible || other.pos.y < user.Nose.y || other.pos.y >= front.pos.y)
+                {
+                    continue;
+                }
+
+                if (Mathf.Abs(other.pos.x - user.Position.x) < other.halfWidth + 1)
+                {
+                    return true;
+                }
             }
 
             return false;
@@ -403,20 +462,7 @@ namespace SeoulDrive
 
             Actor.speedCap = Mathf.Clamp(follow, 0, Mathf.Lerp(2, 11.9f, progress));
 
-            float releaseGap = 56;
-
-            if (mixed && Kind == Incident.CutIn)
-            {
-                // Distance closed while the adjacent driver takes up the throttle
-                // and builds speed. Keep the normal lane-change veto below.
-                float speed = Mathf.Clamp(user.Speed, 0, 16);
-                float speedUp = speed * speed / (2 * Actor.pullAway);
-                float response = (.36f + Actor.reaction * .53f) * speed;
-
-                releaseGap = Mathf.Clamp(threshold + speedUp + response + 6, 56, 95);
-            }
-
-            Actor.stopped = gap > releaseGap && z < 2120;
+            Actor.stopped = gap > 56 && z < 2120;
 
             bool closeEnough = gap >= 10 && gap <= threshold + 6;
             bool fastEnough = user.Speed > 6.75f && Actor.speed > 5.1f;
@@ -437,12 +483,6 @@ namespace SeoulDrive
             if (Kind == Incident.CutIn)
             {
                 var destination = traffic.EastLane(targetIndex);
-                float projected = gap + (Actor.speed - user.Speed) * 1.8f;
-
-                if (mixed && (projected < 8 || !traffic.CanCrossAt(Actor, destination)))
-                {
-                    return;
-                }
 
                 if (!traffic.SpaceFor(Actor, destination, user, 7, 7, out _))
                 {
@@ -587,6 +627,12 @@ namespace SeoulDrive
                 Actor.speedCap = Actor.cruise;
                 Actor.emergencyBrake = false;
                 Actor.assigned = false;
+
+                if (Actor.request != null)
+                {
+                    Actor.request = null;
+                    Actor.indicator = 0;
+                }
             }
         }
     }

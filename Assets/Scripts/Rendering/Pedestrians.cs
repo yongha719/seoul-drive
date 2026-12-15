@@ -8,24 +8,26 @@ namespace SeoulDrive
     {
         readonly Ground ground;
         readonly FootTraffic pedestrians;
-        readonly Surfaces mats;
+        readonly Clothing[] models;
+        readonly CommuterPose shared = new CommuterPose();
+        Vector2 camera;
         readonly Transform group;
-        readonly List<Figure>[] actors = new List<Figure>[12];
-        readonly int[] used = new int[12];
+        readonly List<Figure>[] actors = new List<Figure>[Clothing.Styles * 2];
+        readonly int[] used = new int[Clothing.Styles * 2];
         readonly Figure unexpected;
 
-        public Pedestrians(
+        internal Pedestrians(
             Ground ground, Surfaces surfaces, Practice practice, Transform parent,
-            List<(Vector2 center, Vector2 direction)> shelters)
+            List<ShelterStamp> shelters)
         {
             this.ground = ground;
             pedestrians = new FootTraffic(ground, practice.Junctions);
-            mats = surfaces;
+            materials = surfaces;
+            models = Clothing.Load(surfaces);
             group = new GameObject("보행자").transform;
             group.SetParent(parent, false);
-            unexpected = new Figure(group, surfaces, 3);
+            unexpected = new Figure(group, models[3], shared, true);
             stops = shelters;
-            walkways = JsonUtility.FromJson<Walkways>(Resources.Load<TextAsset>("Route/Walkways").text);
 
             for (int i = 0; i < actors.Length; i++)
             {
@@ -33,16 +35,18 @@ namespace SeoulDrive
             }
         }
 
-        Figure Next(int style)
+        Figure Next(int style, Vector2 point)
         {
-            int slot = style % actors.Length;
+            // Keep a renderer bound to a single vertex layout for its entire
+            // lifetime. A pooled actor may be replaced even within one frame.
+            bool close = (camera - point).sqrMagnitude < 40 * 40;
+            int outfit = style % Clothing.Styles;
+            int slot = close ? outfit : outfit + Clothing.Styles;
             var pool = actors[slot];
 
             if (pool.Count == used[slot])
             {
-                var created = pool.Count == 0 ? new Figure(group, mats, slot) : new Figure(group, pool[0]);
-
-                pool.Add(created);
+                pool.Add(new Figure(group, models[outfit], shared, close));
             }
 
             var person = pool[used[slot]++];
@@ -52,8 +56,12 @@ namespace SeoulDrive
             return person;
         }
 
-        public void UpdateAt(DriverPose driver, Vector2 eye)
+        public void UpdateAt(ScenePose frame, Vector2 eye)
         {
+            DriverPose driver = frame.Driver;
+
+            camera = eye;
+
             System.Array.Clear(used, 0, used.Length);
 
             pedestrians.UpdateAt(driver.Clock, eye, driver.SpecialCrossing);
@@ -72,12 +80,40 @@ namespace SeoulDrive
                     continue;
                 }
 
-                var figure = Next(walker.style);
-                figure.Pose(ground.At(walker.Position), walker.Forward, walker.Stride, walker.Moving);
+                var figure = Next(walker.style, walker.Position);
+                figure.Pose(ground.At(walker.Position), walker.Facing, walker.Stride, walker.Moving);
             }
 
-            Pavement(driver.Clock, eye);
-            BusQueues(driver.Clock, eye);
+            foreach (var passenger in frame.Passengers)
+            {
+                if ((passenger.waiting - eye).sqrMagnitude > 135 * 135)
+                {
+                    continue;
+                }
+
+                float progress = passenger.approaching;
+                float sitting = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.485f, .884f, progress));
+                var point = Vector2.Lerp(passenger.waiting, passenger.seat, progress);
+                float height = Mathf.Lerp(.145f, 0, Mathf.Clamp01(progress * 2.4f));
+                var figure = Next(passenger.style, point);
+                var seated = passenger.forward;
+                float turnTime = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.673f, 1, progress));
+                var turn = Vector2.Lerp(passenger.facing, seated, turnTime);
+
+                float phase = passenger.alighting ? 1 - progress : progress;
+                bool walking = progress > 0 && progress < .69f || passenger.walking > 0;
+
+                figure.Pose(
+                    ground.At(point, height), turn.normalized,
+                    phase * 7.8f + passenger.walking * 4.14f,
+                    walking, entering: sitting
+                );
+            }
+
+            StationCommuters(driver.Clock, driver.Density, eye);
+            Pavement(driver.Clock, driver.Density, eye);
+            BusQueues(frame, eye);
+            SortParcels(frame, eye);
 
             for (int i = 0; i < actors.Length; i++)
             {
@@ -90,88 +126,41 @@ namespace SeoulDrive
             }
         }
 
-        sealed partial class Figure
+        sealed class Figure
         {
-            static readonly int[] Jackets =
-            {
-                0x263143, 0xccc3ac, 0x788582, 0xe4a654, 0xa36354, 0x46474c, 0x506782, 0xebe7da,
-                0x2c2e34, 0x636d8a, 0x495733, 0x9e8375,
-            };
+            readonly Clothing model;
+            readonly CommuterPose pose;
             readonly Transform pivot;
-            readonly Transform torso;
-            readonly Limb[] limbs = new Limb[2];
-            readonly float height;
+            readonly Transform[] bones = new Transform[Clothing.Joints];
+            readonly SkinnedMeshRenderer body;
 
-            struct Limb
+            internal Figure(Transform parent, Clothing model, CommuterPose pose, bool close)
             {
-                public Transform thigh, calf, shoe, arm;
-            }
-
-            public Figure(Transform parent, Figure source)
-            {
-                height = source.height;
-                pivot = Object.Instantiate(source.pivot, parent, false);
-                torso = pivot.GetChild(source.torso.GetSiblingIndex());
-
-                for (int i = 0; i < limbs.Length; i++)
-                {
-                    var origin = source.limbs[i];
-
-                    limbs[i] = new Limb
-                    {
-                        thigh = pivot.GetChild(origin.thigh.GetSiblingIndex()),
-                        calf = pivot.GetChild(origin.calf.GetSiblingIndex()),
-                        shoe = pivot.GetChild(origin.shoe.GetSiblingIndex()),
-                        arm = torso.GetChild(origin.arm.GetSiblingIndex()),
-                    };
-                }
-            }
-
-            public Figure(Transform parent, Surfaces mats, int style)
-            {
-                pivot = new GameObject("보행자").transform;
+                this.model = model;
+                this.pose = pose;
+                pivot = new GameObject(model.near.name).transform;
                 pivot.SetParent(parent, false);
-                height = .945f + style % 4 * .033f;
-                pivot.localScale = one * height;
 
-                var cloth = mats.Lit(Jackets[style % Jackets.Length], .16f);
-                var skin = mats.Lit(style % 2 == 0 ? 0xcb9471 : 0xdca985, .28f);
-                var hair = mats.Lit(0x282322, .16f);
-                var trousers = mats.Lit(style % 4 == 0 ? 0x62616a : 0x283144, .16f);
-                var body = new Geometry();
-
-                Jacket(body, mats, cloth, trousers, style);
-                Head(body, mats, skin, hair, style);
-
-                torso = body.Finish("상체", pivot).transform;
-
-                for (int i = 0; i < limbs.Length; i++)
+                for (int i = 0; i < bones.Length; i++)
                 {
-                    float side = i == 0 ? -1 : 1;
-                    var arm = new Geometry();
-                    var thigh = new Geometry();
-                    var calf = new Geometry();
-                    var shoe = new Geometry();
+                    var joint = new GameObject("관절").transform;
 
-                    arm.Tube(cloth, up * .036f, down * .279f, .073f, 8, .053f);
-                    arm.Tube(cloth, down * .27f, down * .527f + forward * .105f, .054f, 8, .041f);
-                    arm.Tube(skin, down * .513f + forward * .107f, down * .61f + forward * .139f, .044f, 8, .035f);
-                    thigh.Tube(trousers, up * .045f, down * .44f, .092f, 8, .062f);
-                    calf.Tube(trousers, up * .042f, down * .423f, .07f, 8, .045f);
-                    Trainer(shoe, style % 2 == 0 ? mats.white : trousers, mats.rubber);
-
-                    limbs[i] = new Limb
-                    {
-                        thigh = thigh.Finish("허벅지", pivot).transform,
-                        calf = calf.Finish("종아리", pivot).transform,
-                        shoe = shoe.Finish("신발", pivot).transform,
-                        arm = arm.Finish("팔", torso).transform,
-                    };
-                    limbs[i].arm.localPosition = right * (.193f * side) + up * 1.354f;
+                    joint.SetParent(pivot, false);
+                    joint.localPosition = model.anchors[i];
+                    bones[i] = joint;
                 }
+
+                body = pivot.gameObject.AddComponent<SkinnedMeshRenderer>();
+                body.sharedMesh = close ? model.near : model.far;
+                body.sharedMaterial = model.textile;
+                body.bones = bones;
+                body.rootBone = pivot;
+                body.skinnedMotionVectors = false;
+                body.quality = close ? SkinQuality.Bone4 : SkinQuality.Bone2;
+                body.localBounds = new Bounds(up * .93f, new Vector3(1.45f, 2.18f, 1.96f));
             }
 
-            public void Show(bool visible)
+            internal void Show(bool visible)
             {
                 if (pivot.gameObject.activeSelf != visible)
                 {
@@ -179,47 +168,17 @@ namespace SeoulDrive
                 }
             }
 
-            public void Pose(
+            internal void Pose(
                 Vector3 location, Vector2 direction, float phase,
-                bool moving, bool seated = false, float radiansPerMetre = 4.46f)
+                bool moving, bool seated = false, float radiansPerMetre = 4.46f,
+                float entering = 0, RiderStep step = default, ParcelStep parcel = default)
             {
                 pivot.SetPositionAndRotation(location, Quaternion.LookRotation(Plan.InSpace(direction)));
+                pose.Solve(model, phase, moving, seated, radiansPerMetre, entering, step, parcel);
 
-                float stride = moving ? Mathf.Cos(phase) : 0;
-                float reachForward = Mathf.PI / (2 * height * radiansPerMetre);
-                float dip = Mathf.Max(.032f, .831f - Mathf.Sqrt(.862f * .862f - reachForward * reachForward));
-                float bob = moving ? -dip * stride * stride : .003f * Mathf.Sin(phase);
-
-                if (seated)
+                for (int i = 0; i < bones.Length; i++)
                 {
-                    bob += .603f / height - .912f;
-                }
-
-                torso.localPosition = up * bob;
-                torso.localRotation = Quaternion.Euler(seated ? 6.8f : 2.1f, stride * 6, 0);
-
-                for (int i = 0; i < limbs.Length; i++)
-                {
-                    float side = i == 0 ? -1 : 1;
-                    float footTravel = moving ? Mathf.Repeat(phase / (2 * Mathf.PI) + i * .5f, 1) : .25f;
-                    float swing = Mathf.Clamp01(2 * footTravel - 1);
-                    float lift = .115f * Mathf.Sin(swing * Mathf.PI);
-                    float position = footTravel < .5f ? 1 - footTravel * 4 : Mathf.SmoothStep(-1, 1, swing);
-                    float advance = position * reachForward;
-                    var hip = new Vector3(.086f * side, .912f + bob, 0);
-                    var ankle = new Vector3(.086f * side, .08f + lift, seated ? .457f : advance);
-                    Vector3 leg = ankle - hip;
-                    float reach = Mathf.Sqrt(Mathf.Max(0, .431f * .431f - leg.sqrMagnitude * .25f));
-                    Vector3 knee = hip + leg * .5f + Vector3.Cross(leg.normalized, right) * reach;
-                    ref var limb = ref limbs[i];
-
-                    limb.thigh.localPosition = hip;
-                    limb.thigh.localRotation = Quaternion.FromToRotation(down, knee - hip);
-                    limb.calf.localPosition = knee;
-                    limb.calf.localRotation = Quaternion.FromToRotation(down, ankle - knee);
-                    limb.shoe.localPosition = ankle;
-                    limb.shoe.localRotation = Quaternion.Euler(lift * 137f, 0, 0);
-                    limb.arm.localRotation = Quaternion.Euler(seated ? -32 : -stride * side * 21, 0, side * 5);
+                    bones[i].SetLocalPositionAndRotation(pose.position[i], pose.rotation[i]);
                 }
             }
         }

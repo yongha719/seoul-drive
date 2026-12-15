@@ -31,8 +31,8 @@ def check_age(path, sources):
 def main():
     scripts = ROOT / "Assets/Scripts"
     simulation = [*scripts.glob("Driving/*.cs"), *scripts.glob("Map/*.cs")]
-    gate = ROOT / "Assets/Resources/Route/Road.json"
-    surface = ROOT / "Assets/Resources/Route/Ground.bytes"
+    gate = ROOT / "Assets/Editor/GeometrySource/Road.json"
+    surface = ROOT / "Assets/Editor/GeometrySource/Ground.bytes"
     sources = [*simulation, gate, surface]
 
     for task in ("Test", "TrafficTest", "DensityTest", "RouteTest", "MixedTest", "Build"):
@@ -62,7 +62,7 @@ def main():
     routes = [line.strip() for line in completed("RouteTest") if line.startswith("Seoul Drive route ")]
     mixed = [line.strip() for line in completed("MixedTest") if line.startswith("Seoul Drive route ")]
 
-    require(len(routes) == 3 and len(mixed) == 9, "Missing route results")
+    require(len(routes) == 9 and len(mixed) == 9, "Missing route results")
 
     for line in routes + mixed:
         require("Finished" in line and "red 0," in line, line)
@@ -84,7 +84,7 @@ def main():
         "signalCrossings": signals,
         "windowsPlayer": messages,
     }
-    export = ROOT / "Docs/Results.json"
+    export = REPORTS / "full-results.json"
 
     export.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{scores[1]} checks, {len(routes)} routes, {len(mixed)} mixed runs, {signals} signal crossings")

@@ -35,7 +35,7 @@ namespace SeoulDrive
             }
         }
 
-        Material Ink(int hex, bool illuminated)
+        internal Material Ink(int hex, bool illuminated)
         {
             int key = illuminated ? hex | 0x1000000 : hex;
 
@@ -43,6 +43,7 @@ namespace SeoulDrive
             {
                 mat = surfaces.WithMap(atlas, emissive: illuminated, cutout: true, smooth: .13f);
                 mat.SetColor(illuminated ? "_UnlitColor" : "_BaseColor", Surfaces.H(hex));
+                mat.name = $"ink:{hex:x6}:{(illuminated ? 1 : 0)}";
                 mat.SetFloat("_AlphaCutoff", .35f);
                 colors.Add(key, mat);
             }

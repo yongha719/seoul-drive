@@ -64,6 +64,26 @@ namespace SeoulDrive.EditorTools
             input.ApplySample(1, reading);
             Expect(!input.NewHat && !input.Tapped(55) && input.LastButton == -1, "Reject repeated edges");
 
+            var legacy = DriverInput.ReadProfile("{\"leftSignal\":2,\"rightSignal\":3}");
+
+            Expect(legacy.shift == -1 && legacy.hazards == -1 && legacy.leftSignal == 2,
+                "Legacy wheel profiles never bind new actions to button zero");
+
+            map.shift = 0;
+            map.hazards = 62;
+
+            var updated = DriverInput.ReadProfile(JsonUtility.ToJson(map));
+
+            Expect(updated.shift == 0 && updated.hazards == 62 && updated.IsValid(reading.mask, map.productId),
+                "Persist direction and hazard bindings without losing calibration");
+
+            reading.low = 1;
+            reading.high |= 1u << 30;
+            input.ApplySample(1, reading);
+            Expect(input.Tapped(map.shift) && input.Tapped(map.hazards), "Wheel shift and hazard button edges");
+            input.ApplySample(1, reading);
+            Expect(!input.Tapped(map.shift) && !input.Tapped(map.hazards), "Do not repeat a held wheel switch");
+
             input.CenteringPercent = 20;
             input.ApplySample(0, default);
             Expect(input.Lost && !input.Ready && input.CenteringPercent == 0, "Unplug clears feedback");

@@ -34,6 +34,8 @@ namespace SeoulDrive
         public int lookLeft = -1;
         public int lookRight = -1;
         public int reset = -1;
+        public int shift = -1;
+        public int hazards = -1;
 
         public bool IsValid(int mask, int connectedId)
         {

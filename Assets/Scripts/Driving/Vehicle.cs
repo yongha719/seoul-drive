@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace SeoulDrive
 {
-    public sealed class Vehicle
+    public sealed partial class Vehicle
     {
         public const float Length = 4.72f;
         public const float Width = 1.85f;
@@ -22,19 +22,33 @@ namespace SeoulDrive
         const float CgHeight = .53f;
         const float StaticFrontShare = RearArm / WheelBase;
 
+        internal Suspension Ride;
+
         public Vector2 Position { get; private set; }
-        public Vector2 Forward => Plan.Forward(Heading);
+        public Vector2 Forward { get; private set; } = Vector2.up;
         public Vector2 Right => Plan.Right(Forward);
         public Vector2 Nose => Position + Forward * HalfLength;
         public Vector2 EyePosition => Position + Right * SeatSide + Forward * (SeatStation - SeatBack);
         public float SeatBack { get; set; }
-        public float Heading { get; private set; }
+        float heading;
+
+        public float Heading
+        {
+            get => heading;
+            private set
+            {
+                heading = value;
+                Forward = Plan.Forward(value);
+            }
+        }
         public float Speed { get; private set; }
         public float Kph => Mathf.Abs(Speed) * 3.6f;
         public float WheelAngle { get; private set; }
         public float Acceleration { get; private set; }
         public float Cornering { get; private set; }
         public float FrontSlip { get; private set; }
+        public float SteeringLoad { get; private set; }
+        public float FrontWeight { get; private set; } = StaticFrontShare;
         public float Grade { get; private set; }
         public float Rpm { get; private set; } = 800;
         public int Gear { get; private set; } = 1;
@@ -52,18 +66,22 @@ namespace SeoulDrive
         float frontDemand;
         float rearDemand;
         float scrub;
-        float shiftDelay;
+        float frontRelaxed;
+        float rearRelaxed;
+        float loadTransfer;
         bool stoppedOnBrake;
 
         public void Place(Vector2 position, float heading, bool restart = false)
         {
             Position = position;
             Heading = heading;
+            Ride = default;
             Reverse = false;
             WheelAngle = 0;
             Rpm = 800;
             Gear = 1;
             shiftDelay = 0;
+            shiftLock = 0;
 
             Stop();
 
@@ -87,6 +105,11 @@ namespace SeoulDrive
             frontDemand = 0;
             rearDemand = 0;
             scrub = 0;
+            frontRelaxed = 0;
+            rearRelaxed = 0;
+            loadTransfer = 0;
+            SteeringLoad = 0;
+            FrontWeight = StaticFrontShare;
             Holding = true;
             stoppedOnBrake = false;
         }
@@ -108,6 +131,25 @@ namespace SeoulDrive
             Position = position;
             Heading = heading;
             Stop();
+        }
+
+        // Integrate the low speed bicycle about the rear axle. The guide
+        // follows the bumper corners including their overhang, not the wheels.
+        internal static Vector2 RearCorner(float wheelAngle, float reversed, float side)
+        {
+            float bend = Mathf.Tan(wheelAngle * Mathf.Deg2Rad / SteeringRatio) / WheelBase;
+
+            if (Mathf.Abs(bend) < .000001f)
+            {
+                return new Vector2(side, -HalfLength - reversed);
+            }
+
+            float yaw = -reversed * bend;
+            float half = Mathf.Sin(yaw * .5f);
+            var axle = new Vector2(2 * half * half / bend, -RearArm + Mathf.Sin(yaw) / bend);
+            var axis = Plan.Forward(yaw);
+
+            return axle - axis * (HalfLength - RearArm) + Plan.Right(axis) * side;
         }
 
         public void PreviewSteering(Controls input, float range)
@@ -137,7 +179,9 @@ namespace SeoulDrive
 
             float steer = WheelAngle * Mathf.Deg2Rad / SteeringRatio;
 
-            UpdateLongitudinal(input, dt);
+            ReadPedals(input, dt);
+            UpdateTransmission(dt);
+            UpdateLongitudinal(dt);
 
             if (input.brake > .16f && Mathf.Abs(Speed) < .045f)
             {
@@ -146,7 +190,6 @@ namespace SeoulDrive
                 stoppedOnBrake = true;
             }
 
-            UpdateTransmission(dt);
             UpdateLateral(steer, dt);
 
             float distance = Speed * dt;
@@ -158,78 +201,55 @@ namespace SeoulDrive
             Rolling += distance;
         }
 
-        void UpdateLongitudinal(Controls input, float dt)
-        {
-            float initial = Speed;
-            float direction = Reverse ? -1 : 1;
-            float velocity = Speed * direction;
-            float pedal = input.brake > .08f || input.handbrake ? 0 : Mathf.Clamp01(input.gas);
-            float brake = input.handbrake ? 1 : Mathf.Clamp01(input.brake);
-
-            power = Mathf.MoveTowards(power, pedal, dt * (power < pedal ? 4.8f : 10));
-            brakePressure = Mathf.MoveTowards(brakePressure, brake, dt * 9);
-
-            float forceLimited = Friction * Gravity * StaticFrontShare / (1 + Friction * CgHeight / WheelBase);
-            float traction = Mathf.Min(forceLimited, 77000 / (Mass * Mathf.Max(1, velocity)));
-            float drive = traction * power * (shiftDelay > 0 ? .56f : 1);
-            float creep = Mathf.Clamp01(1 - velocity / 1.8f) * .94f;
-            float rolling = .123f + .00027f * velocity * velocity;
-            float engineBraking = .17f * Mathf.Clamp01(velocity / 3) * (1 - power);
-            float serviceBrake = brakePressure * 8.8f;
-            float frontBias = Mathf.Lerp(.62f, .74f, brakePressure);
-            float slope = Gravity * Grade * direction;
-            float limiter = Reverse ? 7 : 36;
-
-            // Longitudinal tyre demands per unit mass. Braking shifts load toward the front axle.
-            frontDemand = Mathf.Max(drive, creep) - serviceBrake * frontBias - engineBraking;
-            rearDemand = -serviceBrake * (1 - frontBias);
-
-            float acceleration = frontDemand + rearDemand - rolling - slope - scrub;
-
-            velocity = Holding ? 0 : Mathf.Clamp(velocity + acceleration * dt, 0, limiter);
-            Speed = velocity * direction;
-            Acceleration = Mathf.Lerp(Acceleration, (Speed - initial) / dt, 1 - Mathf.Exp(-dt * 14));
-        }
-
-        void UpdateTransmission(float dt)
-        {
-            shiftDelay = Mathf.Max(0, shiftDelay - dt);
-            float upshift = 14 + power * 13 + (Gear - 1) * 17;
-
-            if (!Reverse && shiftDelay == 0)
-            {
-                if (Kph > upshift && Gear < 6)
-                {
-                    Gear++;
-                    shiftDelay = .17f;
-                }
-                else if (Kph < (Gear - 1) * 15 - 4 && Gear > 1)
-                {
-                    Gear--;
-                    shiftDelay = .12f;
-                }
-            }
-
-            float ratio = Gear switch
-            {
-                1 => 4.28f,
-                2 => 2.52f,
-                3 => 1.63f,
-                4 => 1.23f,
-                5 => 1.02f,
-                _ => .81f,
-            };
-            float rpm = Mathf.Max(790 + power * 1050, Mathf.Abs(Speed) * ratio * 103);
-
-            Rpm = Mathf.Lerp(Rpm, rpm, 1 - Mathf.Exp(-dt * 9));
-        }
-
         static float LateralCapacity(float weightFraction, float longitudinal)
         {
             float grip = Gravity * Friction * weightFraction;
             float remaining = grip * grip - longitudinal * longitudinal;
 
             return Mass * Mathf.Sqrt(Mathf.Max(.01f, remaining));
+        }
+
+        // At city turning speeds the front of the vehicle looks past the
+        // tangent. Measure headway along the rear-axle circle instead of
+        // projecting a car in the exit lane onto a straight line.
+        internal float CurveGap(Vector2 center, Vector2 heading, float halfLength, float halfWidth)
+        {
+            if (Reverse || Speed > 12 || Mathf.Abs(WheelAngle) < 46)
+            {
+                return float.PositiveInfinity;
+            }
+
+            var delta = center - Position;
+            float side = Mathf.Sign(WheelAngle);
+            float along = Vector2.Dot(delta, Forward);
+            float across = Vector2.Dot(delta, Right) * side;
+
+            if (along < 0 || across < .6f)
+            {
+                return float.PositiveInfinity;
+            }
+
+            float steering = Mathf.Abs(WheelAngle) * Mathf.Deg2Rad / SteeringRatio;
+            float radius = WheelBase / Mathf.Tan(steering);
+            float outward = radius - across;
+            float ahead = along + RearArm;
+            float circle = Mathf.Sqrt(radius * radius + RearArm * RearArm);
+            float span = Mathf.Sqrt(outward * outward + ahead * ahead);
+
+            if (Mathf.Abs(span - circle) > halfWidth + Width * .5f)
+            {
+                return float.PositiveInfinity;
+            }
+
+            float angle = Mathf.Atan2(ahead, outward) - Mathf.Atan2(RearArm, radius);
+            float alignment = Vector2.Dot(heading, Plan.Forward(Heading + side * angle));
+
+            if (angle <= 0 || angle > 1.62f || alignment < .63f)
+            {
+                return float.PositiveInfinity;
+            }
+
+            return circle * angle - halfLength - HalfLength;
         }
 
         void UpdateLateral(float steeringAngle, float dt)
@@ -246,14 +266,21 @@ namespace SeoulDrive
                 // Dynamic bicycle at road speeds, with a smooth tyre-force limit.
                 frontSlip = steeringAngle - Mathf.Atan2(lateral + FrontArm * yawRate, Speed);
                 float rearSlip = -Mathf.Atan2(lateral - RearArm * yawRate, Speed);
-                float transfer = -(frontDemand + rearDemand) * CgHeight / (Gravity * WheelBase);
-                float frontShare = Mathf.Clamp(StaticFrontShare + transfer, .38f, .79f);
+                float frontShare = FrontWeight;
                 float frontCapacity = LateralCapacity(frontShare, frontDemand);
                 float rearCapacity = LateralCapacity(1 - frontShare, rearDemand);
                 float frontStiffness = 85000 * Mathf.Sqrt(frontShare / StaticFrontShare);
                 float rearStiffness = 94000 * Mathf.Sqrt((1 - frontShare) / (1 - StaticFrontShare));
-                float front = frontCapacity * (float)Math.Tanh(frontSlip * frontStiffness / frontCapacity);
-                float rear = rearCapacity * (float)Math.Tanh(rearSlip * rearStiffness / rearCapacity);
+                // The patch deforms over a short distance. Filtering slip
+                // (before saturation) keeps the combined friction limit intact.
+                frontRelaxed += (frontSlip - frontRelaxed) * (1 - Mathf.Exp(-Speed * dt / .34f));
+                rearRelaxed += (rearSlip - rearRelaxed) * (1 - Mathf.Exp(-Speed * dt / .41f));
+
+                float front = frontCapacity * (float)Math.Tanh(frontRelaxed * frontStiffness / frontCapacity);
+                float rear = rearCapacity * (float)Math.Tanh(rearRelaxed * rearStiffness / rearCapacity);
+                float usage = Mathf.Abs(front) / frontCapacity;
+
+                SteeringLoad = Mathf.Lerp(SteeringLoad, usage, 1 - Mathf.Exp(-dt * 16));
 
                 // At large slip the tyres dissipate energy even with the brake pedal released.
                 drag = Mathf.Clamp((front * frontSlip + rear * rearSlip) / Mass, 0, 4.6f);
@@ -261,6 +288,12 @@ namespace SeoulDrive
                 sideAcceleration = (front + rear) / Mass;
                 lateral += (sideAcceleration - Speed * yawRate) * dt;
                 yawRate += (FrontArm * front - RearArm * rear) / YawInertia * dt;
+            }
+            else
+            {
+                frontRelaxed = 0;
+                rearRelaxed = 0;
+                SteeringLoad = Mathf.MoveTowards(SteeringLoad, 0, dt * 6);
             }
 
             yawRate = Mathf.Lerp(kinematicYaw, yawRate, blend);

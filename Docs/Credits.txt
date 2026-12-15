@@ -1,0 +1,39 @@
+Seoul Drive · 자료와 제작
+
+이 시뮬레이션은 재구성한 도로, 추정한 교통 흐름과 운전 모형을 사용합니다.
+현재의 길이나 실제 차량을 판단하는 용도로 사용할 수 없습니다.
+
+도로와 교통
+서울특별시 열린데이터광장, 서울교통정보센터 TOPIS, 서울 교통 빅데이터 플랫폼
+https://data.seoul.go.kr/
+https://topis.seoul.go.kr/
+https://t-data.seoul.go.kr/
+
+© OpenStreetMap contributors. Open Database License 1.0
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+추출 자료 제공 Geofabrik GmbH
+https://download.geofabrik.de/asia/south-korea.html
+
+모델과 표면
+차량과 배달 이륜차는 프로젝트에서 Blender로 제작했습니다.
+보행자 모델의 원형은 MakeHuman Community의 MPFB와 system assets를 사용했습니다.
+https://github.com/makehumancommunity/mpfb2
+https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html
+재질과 환경광에는 Poly Haven의 CC0 자료를 사용했습니다.
+https://polyhaven.com/license
+
+글꼴
+Pretendard, SIL Open Font License 1.1
+https://github.com/orioncactus/pretendard
+전문은 Pretendard-OFL.txt에 있습니다.
+
+엔진 녹음
+Dejan Ciric and Marko Milivojčević (2024)
+Sounds of Vehicle Internal Combustion Engines, v1. Zenodo
+https://doi.org/10.5281/zenodo.18777405
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+PetrolClean/REC92.wav, REC194.wav, REC227.wav and DieselClean/REC164.wav.
+Modified by filtering, resampling, loop editing, gain adjustment and variable-speed playback.
+시뮬레이션 속 차종 구분과 엔진 부하는 제작 과정에서 설정했습니다.

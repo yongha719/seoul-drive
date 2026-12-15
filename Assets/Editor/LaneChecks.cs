@@ -41,21 +41,43 @@ namespace SeoulDrive.EditorTools
 
         static void TestCrossingClearance(Traffic traffic)
         {
-            var east = traffic.Paths[0];
-            var west = traffic.Paths[1];
-
-            foreach (var turn in traffic.Turns)
+            for (int i = 0; i < traffic.Turns.Count; i++)
             {
-                if (!turn.left || turn.from != east)
+                var first = traffic.Turns[i];
+
+                if (!first.left || first.Scheduled)
                 {
                     continue;
                 }
 
-                var opposite = traffic.Turns.Find(t => t.stop.node == turn.stop.node && t.from == west && t.left);
-                float clearance = TurnClearance(turn, opposite);
+                int companions = 0;
 
-                Note($"{turn.stop.node.name} opposed left turns, minimum separating distance {clearance:F2}m");
-                Expect(clearance > .55f, $"Clear simultaneous left turns at {turn.stop.node.name}");
+                for (int j = 0; j < traffic.Turns.Count; j++)
+                {
+                    var second = traffic.Turns[j];
+
+                    if (i == j || !second.left || second.Scheduled || first.stop.node != second.stop.node ||
+                        first.stop.alongX != second.stop.alongX)
+                    {
+                        continue;
+                    }
+
+                    companions++;
+
+                    if (j > i)
+                    {
+                        float margin = TurnClearance(first, second);
+
+                        Note($"{first.stop.node.name} simultaneous left turns, minimum separating distance {margin:F2}m");
+                        Expect(margin > .55f, $"Clear simultaneous left turns at {first.stop.node.name}");
+                    }
+                }
+
+                int site = first.stop.node.Site;
+                bool dual = first.stop.alongX && (site == 2978 || site == 2214);
+                int expected = dual ? 3 : site == 2217 ? 0 : 1;
+
+                Expect(companions == expected, $"Protected lanes across both arms at {site}");
             }
 
             var user = new Vehicle();
@@ -110,7 +132,12 @@ namespace SeoulDrive.EditorTools
                 int total = 0;
                 float margin = 99;
 
-                for (float t = 8; t < path.length - 8; t++)
+                // The separate turn sweep covers the vehicle after it leaves the
+                // straight approach. Omit extrapolated spline control points.
+                float start = Mathf.Max(8, path.entryOffset);
+                float last = Mathf.Min(path.length - 8, path.DrivingEnd);
+
+                for (float t = start; t < last; t++)
                 {
                     var at = path.At(t);
                     var direction = path.Direction(t);
@@ -161,7 +188,7 @@ namespace SeoulDrive.EditorTools
 
             Note($"Lane guides: {measured} marked samples, {outside} edge, {overlaps} centre overlaps");
             Note($"Through lanes in course range and side streets: {intrusions} edges for {approaches} samples");
-            Expect(approaches > 20000 && intrusions < .002f * approaches, "Through lane alignment");
+            Expect(approaches > 20000 && intrusions < .001f * approaches, "Through lane alignment");
         }
     }
 }

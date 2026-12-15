@@ -92,29 +92,41 @@ function Write-SeoulArchive {
 New-Item -ItemType Directory -Force -Path $notes | Out-Null
 Copy-Item -LiteralPath "$root\Docs\Start.txt" -Destination $player -Force
 
-foreach ($name in 'Sources.md', 'Validation.md', 'Pretendard-OFL.txt', 'Elevation.json') {
-    Copy-Item -LiteralPath "$root\Docs\$name" -Destination $notes -Force
+$documentation = Get-ChildItem -LiteralPath "$root\Docs" -File |
+    Where-Object { $_.Extension -in '.txt', '.csv', '.md', '.json', '.jpg' }
+
+foreach ($item in $documentation) {
+    Copy-Item -LiteralPath $item.FullName -Destination $notes -Force
 }
 
-if (Test-Path -LiteralPath "$root\Docs\Results.json") {
-    Copy-Item -LiteralPath "$root\Docs\Results.json" -Destination $notes -Force
+# Include the editable local street and building extracts with the attribution.
+foreach ($name in 'City.json', 'Walkways.json', 'District.json', 'Blocks.json') {
+    Copy-Item -LiteralPath "$root\Assets\Editor\GeometrySource\$name" -Destination $notes -Force
 }
 
-foreach ($name in 'City.json', 'Walkways.json') {
+foreach ($name in 'Neighborhood.json', 'Parking.json') {
     Copy-Item -LiteralPath "$root\Assets\Resources\Route\$name" -Destination $notes -Force
 }
 
 $runtime = @(
     'SeoulDrive.exe', 'UnityPlayer.dll', 'UnityCrashHandler64.exe',
     'SeoulDrive_Data', 'MonoBleedingEdge', 'D3D12',
-    'dstorage.dll', 'dstoragecore.dll', 'Start.txt', 'DataNotes'
+    'dstorage.dll', 'dstoragecore.dll', 'Start.txt', 'DataNotes',
+    'Credits.txt', 'Pretendard-OFL.txt'
 )
 $source = @(
-    'Assets', 'Native', 'Packages', 'ProjectSettings',
+    'Assets', 'Models', 'Native', 'Packages', 'ProjectSettings',
     'README.md', 'Docs', '.gitignore', 'Tools\requirements.txt'
 )
+$headless = Get-ChildItem -LiteralPath "$root\Tools\Headless" -File |
+    Where-Object { $_.Extension -in '.cs', '.csproj' }
+
+foreach ($item in $headless) {
+    $source += "Tools\Headless\$($item.Name)"
+}
+
 $scripts = Get-ChildItem -LiteralPath "$root\Tools" -File |
-    Where-Object { $_.Extension -in '.ps1', '.py' }
+    Where-Object { $_.Extension -in '.ps1', '.py', '.csv' }
 
 foreach ($script in $scripts) {
     $source += "Tools\$($script.Name)"
@@ -131,7 +143,8 @@ if ($Extract) {
 
     $copy = Join-Path $directory 'SeoulDrive'
 
-    foreach ($item in 'SeoulDrive.exe', 'SeoulDrive_Data\Plugins\x86_64\SeoulWheel.dll', 'SeoulDrive_Data\Managed\Assembly-CSharp.dll') {
+    foreach ($item in 'SeoulDrive.exe', 'SeoulDrive_Data\Plugins\x86_64\SeoulWheel.dll', 'SeoulDrive_Data\Managed\Assembly-CSharp.dll',
+        'SeoulDrive_Data\StreamingAssets\Seoul\Teheran.sdc', 'DataNotes\Architecture.md') {
         $before = Get-FileHash -LiteralPath (Join-Path $player $item)
         $after = Get-FileHash -LiteralPath (Join-Path $copy $item)
 

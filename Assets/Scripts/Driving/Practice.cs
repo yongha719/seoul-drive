@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace SeoulDrive
@@ -11,10 +12,11 @@ namespace SeoulDrive
     {
         public const float StepSeconds = 1f / 120;
         public readonly Vehicle User = new Vehicle();
-        public readonly Navigation Nav = new Navigation();
+        public readonly Navigation Nav;
         public Traffic Traffic { get; private set; }
         public readonly FootTraffic People;
         public readonly Junctions Junctions;
+        internal RearClearance Rear { get; private set; } = RearClearance.Empty;
         public Encounter Hazard => Traffic.Hazard;
         public StopGate Next { get; private set; }
         public float Clock { get; private set; }
@@ -50,6 +52,16 @@ namespace SeoulDrive
         readonly System.Random situations;
         float initialTime;
         int tick;
+        TripMeter meter;
+
+        internal DriveSplit Split => new DriveSplit(
+            Duration,
+            meter.Waiting,
+            User.Odometer,
+            Recovered,
+            meter.Stops
+        );
+
         Vector2 checkpoint;
         int checkpointLeg;
         float checkpointHeading;
@@ -61,38 +73,106 @@ namespace SeoulDrive
         float offRoute;
         bool reachedTurn;
         StopGate stoppedAt;
-        StopGate pendingRight;
+        StopGate pendingTurn;
+        bool requiresLeft;
         int approachLeg;
+
+        ParkingSpace resting;
+        float rested;
+
+        public float RoadEnd { get; private set; }
+        public int DepartureIndex { get; private set; }
 
         public Practice(Ground ground, Junctions junctions, int? situationSeed = null)
         {
             this.ground = ground;
             Junctions = junctions;
+            Nav = new Navigation(ground.Streets);
             People = new FootTraffic(ground, junctions);
             situations = new System.Random(situationSeed ?? System.Environment.TickCount);
-            Traffic = new Traffic(ground, junctions) { Walkers = People };
+            Traffic = new Traffic(ground, junctions, streamBlocks: true) { Walkers = People };
         }
 
-        public void New(Route route, TrafficDensity density = TrafficDensity.Normal)
+        public void New(Route route, TrafficDensity density = TrafficDensity.Normal, int departure = 0)
+        {
+            Start(route, density, departure, situations);
+        }
+
+        internal void StartRecorded(Route route, TrafficDensity density, int departure, int seed)
+        {
+            Start(route, density, departure, new System.Random(seed));
+        }
+
+        void Start(Route route, TrafficDensity density, int departure, System.Random sequence)
+        {
+            // Editor runs and input replays use exactly the same sequence
+            // as the player. Only the times at which we yield can differ.
+            using var startup = Prepare(route, density, departure, sequence);
+
+            while (startup.MoveNext())
+            {
+                // No rendering between traffic steps.
+            }
+        }
+
+        internal static int FreeSeed(System.Random sequence)
+        {
+            return sequence.Next(1, 1000000);
+        }
+
+        internal IEnumerator<float> PrepareFree(TrafficDensity density, int departure, int? seed = null)
+        {
+            var sequence = seed.HasValue ? new System.Random(seed.Value) : situations;
+
+            return Prepare(Route.Free, density, departure, sequence);
+        }
+
+        IEnumerator<float> Prepare(
+            Route route,
+            TrafficDensity density,
+            int departure,
+            System.Random sequence)
         {
             var course = Course.All[(int)route];
-            var traffic = course.Drill ? TrafficDensity.Normal : density;
             bool passing = route == Route.BlindSpot;
+            bool free = route == Route.Free;
 
-            if (Traffic.Density != traffic || Traffic.HasRider != passing)
+            if (sequence != situations || free || Nav.Course?.Route == Route.Free ||
+                Traffic.Density != density || Traffic.HasRider != passing)
             {
-                Traffic = new Traffic(ground, Junctions, density: traffic, includeRider: passing)
+                int seed = free ? FreeSeed(sequence) : 3157;
+
+                Traffic = new Traffic(ground, Junctions, seed, density, passing, streamBlocks: true)
                 {
                     Walkers = People,
                 };
             }
 
-            User.Place(course.Start, course.Heading, true);
+            DepartureIndex = Mathf.Clamp(departure, 0, Departure.All.Length - 1);
+            var spawn = Departure.All[DepartureIndex];
+
+            User.Place(free ? spawn.Position : course.Start, free ? spawn.Heading : course.Heading, true);
             Nav.Reset(course);
             Nav.Track(User);
 
-            initialTime = course.Drill ? Junctions.All[8].Period - Junctions.All[8].offset : 4;
+            initialTime = 4;
+
+            if (course.Drill)
+            {
+                var crossing = Junctions.Closest(new Vector2(0, 2385));
+
+                initialTime = crossing.Period + crossing.Approach(0).straight[0].at;
+            }
+
+            if (free)
+            {
+                int period = Junctions.DeparturePeriod;
+
+                initialTime = period + sequence.Next(period);
+            }
+
             tick = 0;
+            meter = default;
             Duration = 0;
             Clock = initialTime;
             EventSpeed = 0;
@@ -108,23 +188,43 @@ namespace SeoulDrive
 
             ResetFeedback();
             SavePosition();
-            Traffic.Reset(User, Clock, course.Event, situations);
+
+            if (free)
+            {
+                int count = 0;
+
+                foreach (float _ in Traffic.Populate(User, Clock))
+                {
+                    count++;
+
+                    yield return (float)count / Traffic.ArrivalTicks;
+                }
+            }
+            else
+            {
+                Traffic.Reset(User, Clock, course.Event, sequence);
+            }
+
             People.UpdateAt(Clock, User.Position, Hazard);
             Observe();
         }
 
         void ResetFeedback()
         {
+            Rear = RearClearance.Empty;
             Pedals = default;
             Indicator = 0;
             indicatorStart = 0;
             Result = RunEnd.None;
             noticeUntil = -1;
+            resting = null;
+            rested = 0;
             lastLine = -5;
             offRoute = 0;
             stoppedFor = 0;
             stoppedAt = null;
-            pendingRight = null;
+            pendingTurn = null;
+            RoadEnd = float.PositiveInfinity;
             reachedTurn = false;
             Advice = "";
             Warning = false;
@@ -140,11 +240,20 @@ namespace SeoulDrive
                 return;
             }
 
+            bool resumeGuidance = Nav.Free && Nav.Guide.Active;
+            var goal = Nav.Guide.Target;
+
             Recovered++;
             User.Place(checkpoint, checkpointHeading);
-            Traffic.ClearNear(checkpoint);
+            Traffic.RestoreView(User, Clock);
             Nav.Reset(Nav.Course, checkpointLeg);
             Nav.Track(User);
+
+            if (resumeGuidance)
+            {
+                Nav.Pin(User, goal);
+            }
+
             ResetFeedback();
             People.UpdateAt(Clock, User.Position, Hazard);
             Observe();
@@ -175,6 +284,7 @@ namespace SeoulDrive
             }
 
             User.ChangeDirection();
+            Rear = User.Reverse ? RearClearance.Scan(this) : RearClearance.Empty;
             Notice(User.Reverse ? "후진  R" : "주행  D", false);
         }
 
@@ -193,14 +303,22 @@ namespace SeoulDrive
             Vector2 oldPosition = User.Position;
             Vector2 oldNose = User.Nose;
             float oldHeading = User.Heading;
-            float grade = ground.Grade(User.Position, User.Forward);
+            float grade = ground.Grade(User.Position, User.Forward) + User.Ride.Grade;
 
             Hazard.WatchInput(input, Clock);
             User.AutoHold = AutoHold;
             User.Step(input, range, grade, StepSeconds);
+            ground.Roll(User, StepSeconds);
+            meter.Read(User.Kph);
             Nav.Track(User);
             People.UpdateAt(Clock, User.Position, Hazard);
+            Traffic.PlayerSignal = Indicator;
             Traffic.Step(User, Clock, StepSeconds);
+
+            if (User.Reverse && tick % 6 == 0)
+            {
+                Rear = RearClearance.Scan(this);
+            }
 
             if (Hazard.Kind == Incident.Passing)
             {
@@ -214,7 +332,7 @@ namespace SeoulDrive
                 return;
             }
 
-            if (Traffic.Contact(User) != null)
+            if (Traffic.Contact(User) != null || Traffic.Parking.Contact(User))
             {
                 End(RunEnd.Collision);
 
@@ -246,7 +364,11 @@ namespace SeoulDrive
             BlindRight = false;
             Following = float.PositiveInfinity;
 
-            foreach (var car in Traffic.Cars)
+            var forwardAxis = User.Forward;
+            var rightAxis = User.Right;
+            bool curving = Mathf.Abs(User.WheelAngle) >= 46 && User.Speed < 12;
+
+            foreach (var car in Traffic.Around(User.Position))
             {
                 if (!car.visible || (car.pos - User.Position).sqrMagnitude > 112 * 112)
                 {
@@ -254,9 +376,16 @@ namespace SeoulDrive
                 }
 
                 Vector2 offset = car.pos - User.Position;
-                float forward = Vector2.Dot(User.Forward, offset);
-                float across = Vector2.Dot(User.Right, offset);
-                float alignment = Vector2.Dot(User.Forward, car.direction);
+                float forward = Vector2.Dot(forwardAxis, offset);
+                float across = Vector2.Dot(rightAxis, offset);
+                float alignment = Vector2.Dot(forwardAxis, car.direction);
+
+                if (curving && forward > 0 && offset.sqrMagnitude < 20 * 20)
+                {
+                    float gap = User.CurveGap(car.pos, car.direction, car.halfLength, car.halfWidth);
+
+                    Following = Mathf.Min(Following, gap);
+                }
 
                 if (alignment < .62f)
                 {
@@ -292,9 +421,19 @@ namespace SeoulDrive
                 ShortGap += StepSeconds;
             }
 
-            if (!Nav.Lost && !Nav.WrongWay && User.Odometer > lastSave + 65 &&
+            if (Nav.Free && tick % 12 == 0)
+            {
+                RoadEnd = PreviewPavement();
+                CheckParking();
+            }
+
+            float checkpointInterval = Nav.Local ? 29 : 65;
+            float intersectionRadius = Nav.Local ? 23 : 62;
+
+            if (!Nav.Lost && !Nav.WrongWay && User.Odometer > lastSave + checkpointInterval &&
+                !User.Reverse && RoadEnd > 20 &&
                 Vector2.Dot(Nav.TargetDirection, User.Forward) > .97f &&
-                Junctions.Closest(User.Position, 62) == null &&
+                Junctions.Closest(User.Position, intersectionRadius) == null &&
                 ground.Fits(User.Position, Nav.TargetDirection) && Following > 15)
             {
                 SavePosition();
@@ -319,42 +458,102 @@ namespace SeoulDrive
             }
         }
 
-        void CheckRightTurn()
+        void CheckParking()
         {
-            if (pendingRight == null)
+            var bay = User.Kph < .18f ? Traffic.Parking.InSpace(User) : null;
+
+            if (resting != bay)
+            {
+                resting = bay;
+                rested = 0;
+            }
+
+            if (bay == null || rested > 1)
             {
                 return;
             }
 
-            if (Nav.Leg > approachLeg || pendingRight.Distance(User.Nose) > 0)
+            rested += 12 * StepSeconds;
+
+            if (rested > 1)
             {
-                pendingRight = null;
+                Notice(bay.reserved ? "전용 주차면입니다" : "주차선 안에 정차했습니다", bay.reserved);
+            }
+        }
+
+        float PreviewPavement()
+        {
+            // Follow the matched street, independent of the temporary steering
+            // angle. Warn where a lane ends, without treating a turn as a failure.
+            Vector2 axis = Nav.TargetDirection;
+
+            if (User.Reverse || Vector2.Dot(axis, User.Forward) < .94f)
+            {
+                return float.PositiveInfinity;
+            }
+
+            Vector2 side = Plan.Right(axis) * 2.2f;
+            int distance = Nav.Local ? 35 : 69;
+
+            for (int i = 5; i <= distance; i += 2)
+            {
+                Vector2 point = User.Position + axis * i;
+
+                if (!ground.Paved(point) && !ground.Paved(point + side) && !ground.Paved(point - side))
+                {
+                    return i;
+                }
+            }
+
+            return float.PositiveInfinity;
+        }
+
+        void ResolveTurn()
+        {
+            if (pendingTurn == null)
+            {
+                return;
+            }
+
+            float turn = Vector2.Dot(User.Forward, pendingTurn.right);
+            bool followed = Nav.Free && (requiresLeft ? turn < -.78f : turn > .78f);
+
+            if (followed || Nav.Leg > approachLeg || pendingTurn.Distance(User.Nose) > 0)
+            {
+                if (followed && requiresLeft)
+                {
+                    GreenPasses++;
+                }
+
+                pendingTurn = null;
 
                 return;
             }
 
             // A planned turn alone does not exempt someone who stops and then
             // drives straight through a red light. Wait until the paths diverge.
-            float beyond = Vector2.Dot(User.Nose - pendingRight.node.center, pendingRight.forward);
+            float beyond = Vector2.Dot(User.Nose - pendingTurn.node.center, pendingTurn.forward);
+            bool otherDirection = requiresLeft ? turn > .78f : turn < -.78f;
 
-            if (beyond > 2)
+            if (otherDirection || beyond > (requiresLeft ? 8 : 2))
             {
-                pendingRight = null;
+                pendingTurn = null;
                 Reds++;
-                Notice("정지 신호에서 직진", true);
+                Notice(requiresLeft ? "좌회전 신호에서 다른 방향으로 통과" : "정지 신호에서 직진 또는 좌회전", true);
             }
         }
 
         void RecordSignal(Vector2 before)
         {
-            CheckRightTurn();
+            ResolveTurn();
 
             var crossed = Junctions.Crossed(before, User.Nose, User.Forward);
 
             if (crossed != null && !User.Reverse)
             {
                 var state = crossed.At(Clock);
-                bool stoppedTurn = Nav.Turning && crossed == stoppedAt && !MustYield;
+                bool stoppedTurn = (Nav.Free || Nav.Turning) && crossed == stoppedAt && !MustYield;
+                bool protectedTurn = Nav.Free && state == LightState.Left;
 
                 if (state == LightState.Green)
                 {
@@ -364,9 +563,10 @@ namespace SeoulDrive
                 {
                     Notice("황색 신호에 정지선 통과", true);
                 }
-                else if (stoppedTurn)
+                else if (protectedTurn || stoppedTurn)
                 {
-                    pendingRight = crossed;
+                    pendingTurn = crossed;
+                    requiresLeft = protectedTurn && !(stoppedTurn && Indicator == 1);
                     approachLeg = Nav.Leg;
                 }
                 else

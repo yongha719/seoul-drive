@@ -1,6 +1,6 @@
 param(
-    [ValidateSet('Prepare', 'Build', 'Test', 'RouteTest', 'TrafficTest', 'DensityTest', 'MixedTest',
-        'MergeTest', 'JunctionTest', 'QueueTest')]
+    [ValidateSet('Prepare', 'Build', 'Playtest', 'Test', 'RouteTest', 'TrafficTest', 'DensityTest', 'MixedTest',
+        'MergeTest', 'JunctionTest', 'QueueTest', 'FlowTest', 'FlowStudy', 'AmbientTest', 'TimingTest', 'ExtendedTest', 'Bake')]
     [string]$Task = 'Build',
     [string]$Editor = 'C:\Program Files\Unity\Hub\Editor\6000.6.9f1\Editor\Unity.exe'
 )
@@ -13,7 +13,11 @@ $method = "SeoulDrive.EditorTools.Builder.$Task"
 $arguments = "-batchmode -nographics -quit -projectPath ""$root"" -logFile ""$log"" -executeMethod $method"
 
 New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
-$process = Start-Process -FilePath $Editor -ArgumentList $arguments -PassThru -Wait -WindowStyle Hidden
+$process = Start-Process -FilePath $Editor -ArgumentList $arguments -PassThru -WindowStyle Hidden
+
+# Wait for the editor's exit code. A descendant (e.g. an existing tool's
+# background server) may remain alive long after Unity has closed the project.
+$process.WaitForExit()
 
 if (Test-Path -LiteralPath $log) {
     Select-String -LiteralPath $log -Pattern 'error CS|exception:|shader error|failed building|Seoul Drive |Build completed|Build Finished|Build Result|No valid Unity|Exiting batchmode' |

@@ -36,10 +36,9 @@ namespace SeoulDrive
 
             using (var sound = File.Create(Path.Combine(previewFolder, "sound.f32")))
             {
-                using (var recorded = new BinaryReader(File.OpenRead(Path.Combine(artifacts, "turn-controls.bin"))))
-                {
-                    yield return CaptureLoop(recorded, sound);
-                }
+                DriveRecording recorded = OpenTake("Loop-Normal");
+
+                yield return CaptureLoop(recorded, sound);
 
                 foreach (var drill in new[] { Route.Merge, Route.Emergency, Route.Crosswalk, Route.BlindSpot })
                 {
@@ -53,14 +52,14 @@ namespace SeoulDrive
             Application.Quit();
         }
 
-        IEnumerator CaptureLoop(BinaryReader recorded, Stream sound)
+        IEnumerator CaptureLoop(DriveRecording recorded, Stream sound)
         {
-            int turn = recorded.ReadInt32() / 4;
+            int turn = recorded.FirstTurn / 4;
             int approach = turn - 182;
 
             if (turn < 540 || turn > 30 * 270)
             {
-                throw new InvalidDataException("Generate turn-controls.bin using RouteTest first.");
+                throw new InvalidDataException("Generate Loop-Normal.sdt using RouteTest first.");
             }
 
             for (int i = 0; i < turn + 142; i++)
@@ -70,20 +69,7 @@ namespace SeoulDrive
 
                 for (int j = 0; j < 4; j++)
                 {
-                    var control = new Controls
-                    {
-                        steer = recorded.ReadSingle(),
-                        gas = recorded.ReadSingle(),
-                        brake = recorded.ReadSingle(),
-                    };
-                    int indicator = recorded.ReadInt32();
-
-                    if (indicator != sim.Indicator)
-                    {
-                        sim.Signal(indicator);
-                    }
-
-                    Simulate(control, 900, Practice.StepSeconds);
+                    Simulate(recorded.Read(sim, i * 4 + j), 900, Practice.StepSeconds);
                 }
 
                 if (sim.Done)
@@ -224,6 +210,8 @@ namespace SeoulDrive
 
             for (int i = 0; i < 10; i++)
             {
+                signals.Draw();
+                scenery?.Trees.Draw(daylight, view);
                 daylight.Eye.Render();
                 yield return null;
             }

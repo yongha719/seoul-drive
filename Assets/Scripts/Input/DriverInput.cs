@@ -81,7 +81,10 @@ namespace SeoulDrive
 
             feedbackRamp = allowSpring ? Mathf.Min(1, feedbackRamp + Time.unscaledDeltaTime * 1.55f) : 0;
 
-            var load = new WheelLoad(CenteringPercent, feedbackRamp, car.Speed, car.FrontSlip, car.Acceleration);
+            var load = new WheelLoad(
+                CenteringPercent, feedbackRamp, car.Speed, car.FrontSlip,
+                car.Acceleration, car.SteeringLoad, car.FrontWeight, car.Ride.Steering
+            );
 
             try
             {
@@ -198,9 +201,24 @@ namespace SeoulDrive
         {
             string stored = PlayerPrefs.GetString($"wheel.v1.{id}", "");
 
+            return ReadProfile(stored);
+        }
+
+        internal static WheelProfile ReadProfile(string stored)
+        {
+            if (string.IsNullOrWhiteSpace(stored))
+            {
+                return null;
+            }
+
             try
             {
-                return string.IsNullOrEmpty(stored) ? null : JsonUtility.FromJson<WheelProfile>(stored);
+                var profile = new WheelProfile();
+
+                // Keep -1 for buttons that did not exist in older profiles.
+                JsonUtility.FromJsonOverwrite(stored, profile);
+
+                return profile;
             }
             catch (ArgumentException)
             {

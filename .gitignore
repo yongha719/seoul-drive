@@ -4,6 +4,7 @@
 /MemoryCaptures/
 /Temp/
 /Build/
+/Playtest/
 /*.zip
 /*.zip.partial
 /SeoulDrive-Preview.mp4
@@ -12,6 +13,9 @@
 /SourceData/
 /Tools/.deps/
 *.csproj
+!/Tools/Headless/CityChecks.csproj
+/Tools/Headless/bin/
+/Tools/Headless/obj/
 *.sln
 *.slnx
 **/__pycache__/

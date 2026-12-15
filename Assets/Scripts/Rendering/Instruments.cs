@@ -6,27 +6,32 @@ namespace SeoulDrive
     public sealed partial class Cockpit
     {
         readonly MeshRenderer[,] digits = new MeshRenderer[3, 10];
-        readonly MeshRenderer[] roadSigns = new MeshRenderer[4];
-        readonly MeshRenderer[] gears = new MeshRenderer[2];
-        readonly MeshRenderer[] turns = new MeshRenderer[2];
+        readonly Geometry sign = new Geometry();
+        Mesh signMesh;
+        Vector3 signPosition;
+        string priorStreet;
+        readonly MeshRenderer[] gears = new MeshRenderer[7];
+        readonly MeshRenderer[] turns = new MeshRenderer[3];
         readonly MeshRenderer[] speedLimit = new MeshRenderer[2];
-        readonly Material[] mapSkin = new Material[2];
+        readonly ChartDisplay navigationMap;
         readonly Vector2[] chartUV = new Vector2[4];
         Mesh chart;
-        MeshRenderer navigation;
         float lastMapUpdate = -1;
         int oldSpeed = -1;
-        int lastRoute = -1;
 
         void Instruments()
         {
-            var center = new Vector3(Driver, .834f, .704f);
-            var panel = mats.Glow(0x07111a);
+            var center = new Vector3(Driver, .849f, .704f);
 
-            shell.Box(dark, center + forward * .026f, new Vector3(.507f, .2f, .051f));
-            shell.Box(panel, center, new Vector3(.487f, .184f, .004f));
-            shell.Box(leather, center + up * .104f + forward * .057f, new Vector3(.521f, .016f, .208f));
-            shell.Box(plastic, center + up * .099f + back * .043f, new Vector3(.517f, .016f, .022f));
+            Visor(center);
+
+            for (int i = 0; i < gears.Length; i++)
+            {
+                string label = i == 0 ? "R" : $"D{i}";
+
+                gears[i] = Emblem(label, center + down * .044f + back * .008f,
+                    .046f, .024f, i == 0 ? 0xff9c5e : 0x8ee1ee);
+            }
 
             for (int i = 0; i < 2; i++)
             {
@@ -36,8 +41,6 @@ namespace SeoulDrive
 
                 Gauge(i, gauge);
                 arrows[i] = Arrow(tip, side, .014f, mats.Glow(0x48fb83, 1.26f));
-                gears[i] = Emblem(i == 0 ? "D" : "R", center + down * .044f + back * .008f,
-                    .023f, .024f, i == 0 ? 0x8ee1ee : 0xff9c5e);
             }
 
             for (int digit = 0; digit < 3; digit++)
@@ -129,12 +132,10 @@ namespace SeoulDrive
             Vector3 map = center + right * .074f + back * .018f;
             Vector3 info = center + left * .116f + back * .023f;
 
-            shell.Box(chrome, center + forward * .018f, new Vector3(.41f, .201f, .061f));
-            shell.Box(piano, center + forward * .011f, new Vector3(.405f, .197f, .051f));
-            shell.Box(mats.Glow(0x0a1823), center + back * .016f, new Vector3(.383f, .172f, .003f));
-
-            mapSkin[0] = mats.WithMap(Resources.Load<Texture2D>("Route/Main"), emissive: true);
-            mapSkin[1] = mats.WithMap(Resources.Load<Texture2D>("Route/Circuit"), emissive: true);
+            Trim(grain, center + forward * .019f, .419f, .211f, .026f, .061f);
+            Trim(chrome, center + forward * .004f, .412f, .206f, .021f, .033f);
+            Trim(piano, center + back * .002f, .408f, .202f, .019f, .025f);
+            Trim(mats.Glow(0x0a1823), center + back * .016f, .388f, .174f, .009f, .002f);
 
             var display = new GameObject("경로 안내");
             Vector3 dx = right * .117f;
@@ -149,8 +150,11 @@ namespace SeoulDrive
             chart.triangles = new[] { 0, 2, 1, 0, 3, 2 };
             chart.RecalculateBounds();
             display.AddComponent<MeshFilter>().sharedMesh = chart;
-            navigation = display.AddComponent<MeshRenderer>();
+            var navigation = display.AddComponent<MeshRenderer>();
+
+            navigation.sharedMaterial = mats.WithMap(navigationMap.Image, emissive: true);
             navigation.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            BuildTrail(map);
 
             var marker = map + back * .003f + down * .038f;
 
@@ -160,30 +164,23 @@ namespace SeoulDrive
                 marker + down * .008f + left * .008f + back * .002f,
                 marker + down * .008f + right * .008f + back * .002f, back);
 
-            string[] roads = { "테헤란로", "선릉로", "역삼로", "언주로" };
-
-            for (int i = 0; i < roads.Length; i++)
-            {
-                roadSigns[i] = Emblem(roads[i], info + up * .009f, .131f, .033f, 0xe8f7ff);
-            }
+            signPosition = info + up * .009f;
+            signMesh = new Mesh { name = "안내 도로명" };
+            signMesh.MarkDynamic();
+            Geometry.Display(signMesh, new[] { letters.Ink(0xe8f7ff, true) }, cabin, Inside, false);
 
             var turn = info + up * .051f;
             var limit = info + down * .044f;
 
             turns[0] = Arrow(turn, 0, .022f, mats.Glow(0x51e0cd));
             turns[1] = Arrow(turn, 1, .022f, mats.Glow(0x51e0cd));
+            turns[2] = Arrow(turn, -1, .022f, mats.Glow(0x51e0cd));
             shell.Disk(mats.Glow(0xe62625), limit, back, .027f, 32);
             shell.Disk(mats.Glow(0xffffff), limit + back * .001f, back, .021f, 32);
             speedLimit[0] = Emblem("50", limit + back * .002f, .039f, .031f, 0x142030);
             speedLimit[1] = Emblem("30", limit + back * .002f, .039f, .031f, 0x142030);
 
-            for (int i = 0; i < 12; i++)
-            {
-                var vent = center + down * .144f + right * (.029f * i - .1595f) + back * .082f;
-
-                shell.Box(dark, vent, new Vector3(.029f, .05f, .051f));
-                shell.Box(grain, vent + back * .027f, new Vector3(.004f, .044f, .009f));
-            }
+            Console(center);
         }
 
         void UpdateDisplay(DriverPose driver)
@@ -214,50 +211,52 @@ namespace SeoulDrive
                 }
             }
 
-            int leg = driver.Leg % 4;
-            bool rightTurn = driver.UntilTurn < 180;
-
-            for (int i = 0; i < roadSigns.Length; i++)
+            if (driver.Street != priorStreet)
             {
-                roadSigns[i].enabled = i == leg;
+                priorStreet = driver.Street;
+                sign.ClearVertices();
+                letters.Write(sign, priorStreet, signPosition, right, up,
+                    .131f, .033f, 0xe8f7ff, illuminated: true);
+                sign.WriteMesh(signMesh, false);
+            }
+
+            int turn = driver.NextTurn;
+
+            turns[0].enabled = turn == 0;
+            turns[1].enabled = turn > 0;
+            turns[2].enabled = turn < 0;
+
+            int gear = driver.Reverse ? 0 : driver.Gear;
+
+            for (int i = 0; i < gears.Length; i++)
+            {
+                gears[i].enabled = i == gear;
             }
 
             for (int i = 0; i < 2; i++)
             {
-                gears[i].enabled = driver.Reverse == (i == 1);
-                turns[i].enabled = rightTurn == (i == 1);
                 speedLimit[i].enabled = (driver.Limit == 30) == (i == 1);
             }
 
-            int selected = driver.Route == Route.Loop ? 1 : 0;
-
-            if (lastRoute != selected)
-            {
-                navigation.sharedMaterial = mapSkin[selected];
-                lastRoute = selected;
-                lastMapUpdate = -1;
-            }
-
-            if (Mathf.Abs(driver.Duration - lastMapUpdate) < .075f)
+            if (driver.Trail == lastTrail && Mathf.Abs(driver.Duration - lastMapUpdate) < .075f)
             {
                 return;
             }
 
-            Vector2 c = driver.Position + driver.Forward * 97;
-            Vector2 dx = driver.Right * 298;
-            Vector2 dy = driver.Forward * 217;
+            float scale = driver.Route == Route.Free && driver.Limit == 30 ? .43f : 1;
+            Vector2 c = driver.Position + driver.Forward * (97 * scale);
+            Vector2 dx = driver.Right * (298 * scale);
+            Vector2 dy = driver.Forward * (217 * scale);
 
-            chartUV[0] = UV(c - dx - dy);
-            chartUV[1] = UV(c + dx - dy);
-            chartUV[2] = UV(c + dx + dy);
-            chartUV[3] = UV(c - dx + dy);
-            chart.uv = chartUV;
+            // Half the diagonal is 369 m at the widest zoom.
+            navigationMap.Focus(ChartFrame.Radius(c, 370 * scale), 1);
+            chartUV[0] = navigationMap.UV(c - dx - dy);
+            chartUV[1] = navigationMap.UV(c + dx - dy);
+            chartUV[2] = navigationMap.UV(c + dx + dy);
+            chartUV[3] = navigationMap.UV(c - dx + dy);
+            chart.SetUVs(0, chartUV);
+            DrawTrail(driver, c, scale);
             lastMapUpdate = driver.Duration;
-        }
-
-        static Vector2 UV(Vector2 p)
-        {
-            return new Vector2((p.x + 768) / 2048, (p.y + 576) / 4096);
         }
     }
 }

@@ -1,137 +1,404 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace SeoulDrive
 {
-    // Local metres sampled from successive sections of the Seoul paint layer.
-    // Follow the same pair of through lanes across turn pockets and gaps in the stripes.
-    // Positive X is south on the cross streets. Positive Z is east on Yeoksam-ro.
-    internal sealed class LaneGuide
+    [Serializable]
+    public struct LaneSection
     {
-        readonly struct Section
+        public float at;
+        public float positive;
+        public float negative;
+    }
+
+    // Coordinates are in district metres, independent of list order and of
+    // the direction of travel. South is +X and east is +Z in this district.
+    [Serializable]
+    public sealed class LaneGuide
+    {
+        public string key;
+        public string road;
+        public bool alongX;
+        public float baseline;
+        public float start;
+        public float end;
+        public float speed;
+        public float spacing;
+        public float reverseSpacing;
+        public int rank;
+        public bool bus;
+        public bool median;
+        public bool fitted;
+        public float entryOffset;
+        public float mergeAt;
+        public string mergeInto;
+        public string curbSide;
+        public float eastFeed;
+        public float westFeed;
+        public float northRight;
+        public float southRight;
+        public bool localFeed;
+        public LaneSection[] sections;
+        [NonSerialized] internal Avenue avenue;
+
+        public string Name(bool forward)
         {
-            public readonly float at;
-            readonly Vector4 offsets;
+            string side = alongX
+                ? (forward ? ".S" : ".N")
+                : (forward ? ".E" : ".W");
 
-            public Section(float position, float positive, float negative, float outerPositive = 0, float outerNegative = 0)
-            {
-                at = position;
-                offsets = new Vector4(positive, negative, outerPositive, outerNegative);
-            }
-
-            public float Offset(int lane)
-            {
-                return offsets[lane];
-            }
+            return key + side;
         }
 
-        readonly Section[] samples;
-
-        LaneGuide(params Section[] samples)
+        public Vector2 Origin(float station)
         {
-            this.samples = samples;
+            return alongX ? new Vector2(station, baseline) : new Vector2(baseline, station);
         }
 
-        public float Sample(float station, int lane)
+        public float Sample(float station, bool forward)
         {
-            for (int i = 1; i < samples.Length; i++)
-            {
-                var end = samples[i];
+            int low = 0;
+            int high = sections.Length - 1;
 
-                if (station <= end.at)
+            while (low + 1 < high)
+            {
+                int mid = (low + high) / 2;
+
+                if (sections[mid].at < station)
                 {
-                    var start = samples[i - 1];
-                    float t = Mathf.InverseLerp(start.at, end.at, station);
-
-                    return Mathf.Lerp(start.Offset(lane), end.Offset(lane), t);
+                    low = mid;
+                }
+                else
+                {
+                    high = mid;
                 }
             }
 
-            return samples[^1].Offset(lane);
+            var a = sections[low];
+            var b = sections[high];
+            float t = Mathf.InverseLerp(a.at, b.at, station);
+
+            return forward
+                ? Mathf.Lerp(a.positive, b.positive, t)
+                : Mathf.Lerp(a.negative, b.negative, t);
         }
 
-        // Each cross street stores offsets along Z relative to its junction.
-        public static readonly LaneGuide Gukgiwon = new LaneGuide(
-            new Section(-100, -1.46f, 1.95f),
-            new Section(-24, -1.81f, 1.78f),
-            new Section(35, -3.32f, 2.13f),
-            new Section(93, -2.85f, 1.04f)
-        );
+        public float Offset(Vector2 point, bool forward)
+        {
+            float position = Sample(alongX ? point.x : point.y, forward);
 
-        public static readonly LaneGuide YeoksamStation = new LaneGuide(
-            new Section(-151, -1.64f, 7.6f, -4.76f, 10.35f),
-            new Section(-118, -2.15f, 6.96f, -5.34f, 9.82f),
-            new Section(-45, -3.52f, 5.40f, -6.53f, 8.47f),
-            new Section(45, -4.72f, 3.53f, -8.29f, 6.30f),
-            new Section(103, -4.39f, 3.99f, -7.21f, 6.86f),
-            new Section(180, -4.01f, 4.38f, -6.64f, 7.31f)
-        );
+            return forward == alongX ? baseline - position : position - baseline;
+        }
+    }
 
-        public static readonly LaneGuide Posco = new LaneGuide(
-            new Section(-187, -9.86f, 3.18f),
-            new Section(-117, -7.49f, 4.34f),
-            new Section(-40, -5.91f, 6.82f),
-            new Section(33, -5.46f, 5.65f),
-            new Section(100, -1.58f, 8.33f),
-            new Section(186, 3.16f, 11.30f)
-        );
+    [Serializable]
+    public sealed class LaneWidening
+    {
+        public int site;
+        public int side;
+        public float at;
+        public float width;
+    }
 
-        public static readonly LaneGuide Eonju = new LaneGuide(
-            new Section(-129, -7.21f, 8.36f, -10.34f, 11.40f),
-            new Section(-41, -8.91f, 6.48f, -11.81f, 9.51f),
-            new Section(45, -5.58f, 6.86f, -8.64f, 9.91f),
-            new Section(116, -6.25f, 6.06f, -9.41f, 9.14f),
-            new Section(148, -6.69f, 5.68f, -9.83f, 8.76f),
-            new Section(234, -7.93f, 4.60f, -11.01f, 7.64f),
-            new Section(306, -8.52f, 4.03f, -11.69f, 7.07f),
-            new Section(388, -8.94f, 3.55f, -12.08f, 6.55f),
-            new Section(402, -9.16f, 3.51f, -12.42f, 6.54f),
-            new Section(428, -12.19f, 3.41f, -15.48f, 6.45f),
-            new Section(446, -12.38f, 3.39f, -15.61f, 6.37f),
-            new Section(518, -12.24f, 3.33f, -15.34f, 6.34f),
-            new Section(617, -13.41f, 2.23f, -16.46f, 5.21f)
-        );
+    [Serializable]
+    public sealed class LaneTurn
+    {
+        public int site;
+        public string incoming;
+        public string outgoing;
+        public float radius;
+        public float exitRadius;
+        public bool exclusive;
+        public bool terminal;
+        public float branchAt;
+        public float branchWidth;
+    }
 
-        public static readonly LaneGuide Seolleung = new LaneGuide(
-            new Section(-128, .88f, 4.63f, -3.15f, 8.4f),
-            new Section(-38, .2f, 3.89f, -3.91f, 7.62f),
-            new Section(36, -.33f, 3.17f, -3.71f, 6.90f),
-            new Section(75, -1.12f, 2.74f, -4.35f, 6.68f),
-            new Section(117, -2.54f, 3.29f, -5.46f, 6.78f),
-            new Section(172, -3.18f, 3.48f, -6.24f, 6.61f),
-            new Section(222, -3.24f, 3.64f, -6.36f, 6.80f),
-            new Section(299, -3.65f, 3.09f, -6.99f, 6.22f),
-            new Section(445, -4.61f, 1.83f, -7.97f, 5.07f),
-            new Section(520, -4.86f, 1.26f, -8.20f, 4.30f),
-            new Section(615, -5.15f, 1.02f, -8.72f, 4.35f)
-        );
+    [Serializable]
+    public sealed class CrossingRefuge
+    {
+        public string id;
+        public MapPoint a;
+        public MapPoint b;
+        public int capacity;
+        public int[] crowd;
+        public int sequence;
+        public float shift;
+        public float midpoint;
 
-        // On longitudinal roads X is measured from the local east-west baseline.
-        public static readonly LaneGuide Yeoksam = new LaneGuide(
-            new Section(1280, 29.4f, 26.0f, 32.94f, 22.75f),
-            new Section(1310, 23.55f, 20.20f, 27.09f, 16.96f),
-            new Section(1355, 15.10f, 11.73f, 18.75f, 8.72f),
-            new Section(1400, 6.72f, 3.27f, 10.30f, -.02f),
-            new Section(1432, 2.89f, -1.8f, 6.36f, -5.17f),
-            new Section(1467, 1.05f, -5.56f, 4.29f, -8.69f),
-            new Section(1488, .51f, -6.02f, 3.74f, -9.18f),
-            new Section(1564, -1.41f, -7.94f, 1.80f, -11.0f),
-            new Section(1615, -2.59f, -9.14f, .82f, -12.19f),
-            new Section(1644, -3.10f, -9.59f, .18f, -12.69f),
-            new Section(1676, -3.65f, -7.04f, -.54f, -10.22f),
-            new Section(1696, -4.12f, -7.51f, -.98f, -10.87f),
-            new Section(1800, -6.66f, -10.00f, -3.43f, -13.31f),
-            new Section(1905, -9.28f, -12.62f, -6.07f, -16.0f),
-            new Section(1984, -11.11f, -14.34f, -8.0f, -17.61f),
-            new Section(2060, -12.63f, -16.06f, -9.36f, -19.60f),
-            new Section(2140, -14.52f, -17.94f, -11.06f, -21.4f)
-        );
+        internal int PeopleAt(int hour)
+        {
+            int slot = hour == 6 ? 0 : hour == 8 ? 1 : 2;
 
-        public static readonly LaneGuide Jinseon = new LaneGuide(
-            new Section(1947, -.09f, -4.08f),
-            new Section(2003, .54f, -3.77f),
-            new Section(2046, -.79f, -3.65f),
-            new Section(2091, -1.71f, -5.56f),
-            new Section(2120, -2.11f, -6.4f)
-        );
+            return Mathf.Clamp(crowd[slot], 1, capacity);
+        }
+    }
+
+    [Serializable]
+    public sealed class LaneCatalog
+    {
+        public Avenue[] avenues;
+        public LaneGuide[] pairs;
+        public LaneTurn[] turns;
+        public LaneWidening[] widening;
+        public MedianTurn[] reversals;
+        public CrossingRefuge[] refuges;
+        public AlleyMouth[] entries;
+        public ServiceArea[] serviceAreas;
+        Dictionary<string, LaneGuide> byName;
+
+        public float MainLength { get; private set; }
+
+        internal static LaneCatalog Read(RoadData road)
+        {
+            var asset = Resources.Load<TextAsset>("Route/Lanes");
+            var data = JsonUtility.FromJson<LaneCatalog>(asset.text);
+
+            data.byName = new Dictionary<string, LaneGuide>();
+
+            foreach (var lane in data.pairs)
+            {
+                data.byName.Add(lane.key, lane);
+                lane.avenue = Array.Find(data.avenues, item => item.guide == lane.road);
+
+                if (lane.rank > 0)
+                {
+                    data.MainLength = Mathf.Max(data.MainLength, lane.end - lane.start);
+                }
+            }
+
+            var ends = new Dictionary<string, CrossingRefuge>();
+
+            foreach (var pair in data.refuges)
+            {
+                ends.Add(pair.id, pair);
+            }
+
+            foreach (var walk in road.walks)
+            {
+                ends.TryGetValue(walk.id, out walk.waiting);
+            }
+
+            return data;
+        }
+
+        // Keep the passenger path free of railings, trees and cabinets.
+        // Only used during scenery baking, independent of live reservations.
+        public bool PassengerAccess(Vector2 point)
+        {
+            foreach (var area in serviceAreas)
+            {
+                if (!area.pickup)
+                {
+                    continue;
+                }
+
+                var offset = point - area.Access;
+
+                if (offset.sqrMagnitude < 7 * 7)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        internal bool Median(string name)
+        {
+            return byName[name.Substring(0, name.Length - 2)].median;
+        }
+
+        internal Vector2 Position(string name, Vector2 point)
+        {
+            string key = name.Substring(0, name.Length - 2);
+            var lane = byName[key];
+            bool forward = name == lane.Name(true);
+            float station = lane.alongX ? point.x : point.y;
+            float offset = lane.Sample(station, forward);
+
+            return lane.alongX ? new Vector2(station, offset) : new Vector2(offset, station);
+        }
+
+        public float Center(string key, float station)
+        {
+            var lane = byName[key];
+
+            return .5f * (lane.Sample(station, true) + lane.Sample(station, false));
+        }
+    }
+
+    public sealed partial class Traffic
+    {
+        readonly Dictionary<string, TrafficPath> byName = new Dictionary<string, TrafficPath>();
+        readonly TrafficPath[] mainLanes = new TrafficPath[8];
+
+        public TrafficPath Lane(string name)
+        {
+            return byName[name];
+        }
+
+        static void CheckCoverage(LaneGuide pair)
+        {
+            float length = pair.end - pair.start;
+            float spacing = Mathf.Min(pair.spacing, pair.reverseSpacing);
+
+            if (!(length > 0 && length < float.PositiveInfinity))
+            {
+                throw new ArgumentException($"Invalid extent for {pair.key}");
+            }
+
+            if (pair.rank > 0 || pair.median)
+            {
+                return;
+            }
+
+            if (float.IsNaN(pair.spacing) || float.IsNaN(pair.reverseSpacing) || spacing < 4 ||
+                float.IsInfinity(pair.spacing) || float.IsInfinity(pair.reverseSpacing))
+            {
+                throw new ArgumentException($"Invalid stream spacing for {pair.key}");
+            }
+        }
+
+        void CreateCorridors()
+        {
+            foreach (var pair in ground.Guides.pairs)
+            {
+                CheckCoverage(pair);
+            }
+
+            foreach (var pair in ground.Guides.pairs)
+            {
+                CreateLane(pair, true);
+                CreateLane(pair, false);
+            }
+
+            foreach (var pair in ground.Guides.pairs)
+            {
+                if (!string.IsNullOrEmpty(pair.curbSide))
+                {
+                    var other = Array.Find(ground.Guides.pairs, lane => lane.key == pair.curbSide);
+
+                    if (other == null || other.median)
+                    {
+                        throw new InvalidOperationException($"Invalid adjacent lane for {pair.key}");
+                    }
+
+                    ConnectNeighbours(Lane(pair.Name(true)), Lane(other.Name(true)));
+                    ConnectNeighbours(Lane(pair.Name(false)), Lane(other.Name(false)));
+                }
+
+                if (string.IsNullOrEmpty(pair.mergeInto))
+                {
+                    continue;
+                }
+
+                var closed = Lane(pair.Name(true));
+                var receiving = Lane(pair.mergeInto);
+
+                if (receiving.origin != closed.origin || receiving.axis != closed.axis)
+                {
+                    throw new InvalidOperationException($"Shared lateral stations required for {closed.name}");
+                }
+
+                closed.mergeInto = receiving;
+            }
+
+            for (int i = 2; i < mainLanes.Length; i++)
+            {
+                ConnectNeighbours(mainLanes[i - 2], mainLanes[i]);
+            }
+        }
+
+        static void ConnectNeighbours(TrafficPath left, TrafficPath right)
+        {
+            if (left.origin != right.origin || left.axis != right.axis ||
+                left.length != right.length || left.towardCurb != null || right.towardMedian != null)
+            {
+                throw new InvalidOperationException($"Incompatible parallel lanes {left.name}, {right.name}");
+            }
+
+            left.towardCurb = right;
+            right.towardMedian = left;
+        }
+
+        void CreateLane(LaneGuide pair, bool forward)
+        {
+            string name = pair.Name(forward);
+            Vector2 start = pair.Origin(forward ? pair.start : pair.end);
+            float endAt = string.IsNullOrEmpty(pair.mergeInto) ? pair.end : pair.mergeAt;
+            Vector2 end = pair.Origin(forward ? endAt : pair.start);
+            var path = new TrafficPath(
+                ground, network, start, end, pair.speed,
+                p => pair.Offset(p, forward), pair.rank > 0, pair.bus,
+                forward ? pair.entryOffset : 0, pair.fitted, name
+            );
+
+            path.guide = pair;
+            path.name = name;
+
+            if (path.main)
+            {
+                int index = (pair.rank - 1) * 2 + (forward ? 0 : 1);
+
+                path.mainIndex = index;
+                mainLanes[index] = path;
+            }
+
+            Paths.Add(path);
+            byName.Add(name, path);
+
+            int count = path.main
+                ? Reference.LanePopulation(Density, path, pair.rank - 1)
+                : StreetPopulation(path, pair, forward);
+
+            // Cap the reservoir by a physical bound before allocating any
+            // vehicles. Malformed input must not grow an unbounded queue.
+            float routeLength = path.length;
+
+            if (pair.eastFeed > 0 || pair.westFeed > 0 || pair.northRight > 0 || pair.southRight > 0 || pair.localFeed)
+            {
+                // Feeders carry their reservoir onward along the main corridor.
+                routeLength += ground.Guides.MainLength;
+            }
+
+            if (count < 1 || count > 2 + routeLength / 4)
+            {
+                throw new ArgumentException($"Invalid vehicle count for {name} ({count})");
+            }
+
+            Populate(path, count);
+        }
+
+        int StreetPopulation(TrafficPath path, LaneGuide pair, bool forward)
+        {
+            if (pair.median)
+            {
+                return ground.Transit.CoachCount(path, Density);
+            }
+
+            var counts = ground.Flows.Find(pair.road, forward);
+            float local = Density == TrafficDensity.Normal ? .083f : .052f;
+            float right = pair.localFeed ? local : pair.southRight;
+            int through;
+
+            if (counts != null && counts.ContainsDetector(pair))
+            {
+                through = ground.Flows.DetectorDemand(counts, Density, path.CorridorLength, ground.Guides);
+            }
+            else
+            {
+                float spacing = forward ? pair.spacing : pair.reverseSpacing;
+                float load = ground.Flows.LoadFactor(pair, forward, Density);
+
+                through = Mathf.Max(2, Mathf.RoundToInt(path.CorridorLength * load / spacing));
+            }
+
+            int east = Reference.FeederDemand(Density, true, forward ? pair.eastFeed : right);
+            int west = Reference.FeederDemand(Density, false, forward ? pair.northRight : pair.westFeed);
+
+            return through + east + west;
+        }
     }
 }

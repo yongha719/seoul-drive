@@ -7,12 +7,13 @@ namespace SeoulDrive.EditorTools
 {
     // A test driver, only in the Editor. It can only see the simulated road and send pedals and steering.
     // No transforms, signal phases or other cars are overridden during these trips.
-    public sealed class RoutePilot
+    public sealed partial class RoutePilot
     {
         readonly Practice sim;
         readonly List<Vector2> guide = new List<Vector2>();
         readonly StreamWriter log;
         readonly Route route;
+        readonly int initialSeed;
         int progress;
         int changes;
         int turns;
@@ -20,6 +21,8 @@ namespace SeoulDrive.EditorTools
         float still;
         float brake;
         float acceleration;
+        TrafficCar yieldingTo;
+        float signalSeen;
         StopGate assessed;
         StopGate yellowCommit;
 
@@ -30,8 +33,14 @@ namespace SeoulDrive.EditorTools
             sim = new Practice(ground, junctions, situationSeed);
             log = trace;
             route = course;
+            initialSeed = situationSeed;
 
-            sim.New(route, density);
+            sim.New(route, density, route == Route.Free ? 3 : 0);
+
+            if (route == Route.Free)
+            {
+                return;
+            }
 
             if (route == Route.Loop)
             {
@@ -39,14 +48,36 @@ namespace SeoulDrive.EditorTools
             }
             else
             {
-                var lane = sim.Traffic.Paths[course == Route.West ? 3 : 2];
+                GuideArterial(course == Route.West);
+            }
+        }
 
-                for (int i = 0; i < lane.length; i++)
+        void GuideArterial(bool westbound)
+        {
+            // The third lane leads to the second and then the first. Both
+            // offsets happen on a through connection inside a junction.
+            var lane = sim.Traffic.Paths[westbound ? 5 : 4];
+            ThroughLane crossing = null;
+            int followed = 0;
+
+            progress = (int)lane.Along(sim.User.Position) - 3;
+
+            for (int i = 0; i < lane.length; i++)
+            {
+                if (crossing != null && i >= crossing.exit)
                 {
-                    guide.Add(lane.At(i));
+                    lane = crossing.to;
+                    crossing = null;
+                    followed++;
                 }
 
-                progress = (int)lane.Along(sim.User.Position) - 3;
+                crossing ??= lane.Approach(i);
+                guide.Add(crossing == null ? lane.At(i) : crossing.At(i));
+            }
+
+            if (followed != 2)
+            {
+                throw new InvalidOperationException("The straight course must follow both junction offsets");
             }
         }
 
@@ -59,7 +90,8 @@ namespace SeoulDrive.EditorTools
             foreach (int next in new[] { 24, 27, 23, 6 })
             {
                 var destination = paths[next];
-                var turn = sim.Traffic.Turns.Find(link => link.from == road && link.to == destination);
+                var turn = sim.Traffic.Turns.Find(link =>
+                    (link.from.inner ?? link.from) == road && link.to == destination);
 
                 if (turn == null)
                 {
@@ -68,7 +100,7 @@ namespace SeoulDrive.EditorTools
 
                 for (; at < turn.begin; at++)
                 {
-                    guide.Add(road.At(at));
+                    guide.Add(turn.from.At(at));
                 }
 
                 float arc = at - turn.begin;
@@ -172,6 +204,11 @@ namespace SeoulDrive.EditorTools
                 limit = Mathf.Min(limit, (sim.Following - 2.47f) / 1.46f);
             }
 
+            if (route == Route.Mixed && sim.Nav.UntilTurn > 52)
+            {
+                limit = CheckIndicator(limit);
+            }
+
             var hazard = sim.Hazard;
 
             if (hazard.Active && hazard.Elapsed > .77f)
@@ -211,6 +248,48 @@ namespace SeoulDrive.EditorTools
             return Mathf.Max(0, limit);
         }
 
+        float CheckIndicator(float limit)
+        {
+            // Respond to the blinker and relative position, even before the
+            // vehicle begins moving laterally. No access to AI merge plans.
+            Vehicle user = sim.User;
+            TrafficCar closest = null;
+            float distance = 25;
+
+            foreach (var other in sim.Traffic.Around(user.Position))
+            {
+                if (!other.visible || Mathf.Abs(other.indicator) != 1 || Vector2.Dot(other.direction, user.Forward) < .94f)
+                {
+                    continue;
+                }
+
+                Vector2 delta = other.pos - user.Nose;
+                float gap = Vector2.Dot(delta, user.Forward) - other.halfLength;
+                float side = -other.indicator * Vector2.Dot(delta, user.Right);
+
+                if (gap > 3 && gap < distance && side > 1.6f && side < 4.65f)
+                {
+                    closest = other;
+                    distance = gap;
+                }
+            }
+
+            if (closest != yieldingTo)
+            {
+                yieldingTo = closest;
+                signalSeen = sim.Clock;
+            }
+
+            if (closest == null || sim.Clock - signalSeen < .71f || sim.Clock - signalSeen > 6)
+            {
+                return limit;
+            }
+
+            float desired = Mathf.Max(5, closest.speed - 1.56f);
+
+            return Mathf.Min(limit, desired);
+        }
+
         Controls PedalAndWheel()
         {
             var car = sim.User;
@@ -237,24 +316,13 @@ namespace SeoulDrive.EditorTools
             var v = sim.User;
             int lastLeg = 0;
             int amber = 0;
-            using var capture = route == Route.Loop
-                ? new BinaryWriter(File.Create("Artifacts/turn-controls.bin"))
-                : null;
+            var capture = route == Route.Mixed ? null : new DriveRecording();
 
-            capture?.Write(0);
-
-            for (int i = 0; i < 120 * 700 && !sim.Done; i++)
+            for (int i = 0; i < 120 * 1650 && !sim.Done; i++)
             {
                 var controls = PedalAndWheel();
 
-                if (capture != null && sim.Nav.Leg < 2)
-                {
-                    capture.Write(controls.steer);
-                    capture.Write(controls.gas);
-                    capture.Write(controls.brake);
-                    capture.Write(sim.Indicator);
-                }
-
+                capture?.Record(sim, controls);
                 sim.Step(controls, 900);
                 still = v.Kph < .4f ? still + Practice.StepSeconds : 0;
 
@@ -267,15 +335,6 @@ namespace SeoulDrive.EditorTools
                 {
                     turns++;
                     lastLeg = sim.Nav.Leg;
-
-                    if (capture != null && turns == 1)
-                    {
-                        long end = capture.BaseStream.Position;
-
-                        capture.Seek(0, SeekOrigin.Begin);
-                        capture.Write(i);
-                        capture.BaseStream.Position = end;
-                    }
                 }
 
                 if (i % 12 == 0)
@@ -291,10 +350,15 @@ namespace SeoulDrive.EditorTools
                     amber = count;
                 }
 
-                if (still > 100)
+                if (still > sim.Junctions.DeparturePeriod + 8)
                 {
                     break;
                 }
+            }
+
+            if (sim.Result == RunEnd.Finished && sim.Reds == 0)
+            {
+                capture?.Save($"Artifacts/{route}-{sim.Traffic.Density}.sdt", sim, initialSeed);
             }
 
             var other = sim.Traffic.Contact(v);
@@ -388,14 +452,19 @@ namespace SeoulDrive.EditorTools
             var junctions = new Junctions(ground.Road);
             int failed = 0;
 
-            foreach (var route in new[] { Route.Loop, Route.East, Route.West })
+            foreach (TrafficDensity density in Enum.GetValues(typeof(TrafficDensity)))
             {
-                using var log = new StreamWriter($"Artifacts/trip-{route}.log");
-                var driver = new RoutePilot(ground, junctions, route, log);
-
-                if (!driver.Trip())
+                foreach (var route in DriveSeries.Order(density))
                 {
-                    failed++;
+                    string suffix = density == TrafficDensity.Normal ? "" : $"-{density}";
+
+                    using var log = new StreamWriter($"Artifacts/trip-{route}{suffix}.log");
+                    var driver = new RoutePilot(ground, junctions, route, log, 0, density);
+
+                    if (!driver.Trip())
+                    {
+                        failed++;
+                    }
                 }
             }
 

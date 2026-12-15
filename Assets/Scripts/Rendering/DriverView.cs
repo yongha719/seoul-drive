@@ -27,10 +27,14 @@ namespace SeoulDrive
         readonly Transform car;
         readonly Cockpit cockpit;
         readonly RearView[] rear;
+        ReverseDisplay backup;
+
+        internal bool RearCamera => backup != null && backup.View.Lens.enabled;
         float pitch, roll, headYaw, pitchSpeed, rollSpeed;
         int update;
 
-        public DriverView(Daylight light, Ground ground, Surfaces mats, Lettering lettering)
+        internal DriverView(
+            Daylight light, Ground ground, Surfaces mats, Lettering lettering, ChartDisplay navigation)
         {
             eye = light.Eye;
             this.ground = ground;
@@ -41,11 +45,12 @@ namespace SeoulDrive
                 new RearView(car, -1, 352, 184, 30),
                 new RearView(car, 1, 352, 184, 30),
             };
-            cockpit = new Cockpit(car, mats, lettering, rear);
+            cockpit = new Cockpit(car, mats, lettering, rear, navigation);
         }
 
         public void HideInterior()
         {
+            backup?.Show(false, 0);
             car.gameObject.SetActive(false);
             eye.cullingMask &= ~(1 << OwnBody);
 
@@ -59,7 +64,7 @@ namespace SeoulDrive
         {
             eye.cullingMask = Exterior ? eye.cullingMask | 1 << OwnBody : eye.cullingMask & ~(1 << OwnBody);
 
-            Vector3 pos = ground.At(driver.Position);
+            Vector3 pos = ground.At(driver.Position, driver.Lift * Motion);
             var road = ground.Orientation(driver.Position, driver.Forward);
             float yaw = Look + Mathf.Clamp(driver.Cornering * .62f, -4.3f, 4.3f) * Motion;
             float heave = Mathf.Min(.004f, Mathf.Abs(driver.Speed) * .00027f);
@@ -82,7 +87,9 @@ namespace SeoulDrive
                 headYaw = Mathf.Lerp(headYaw, yaw, 1 - Mathf.Exp(-dt * 16));
             }
 
-            Quaternion body = road * Quaternion.Euler(pitch * Motion, 0, roll * Motion);
+            float nose = (pitch + driver.Pitch) * Motion;
+            float bank = (roll + driver.Roll) * Motion;
+            Quaternion body = road * Quaternion.Euler(nose, 0, bank);
             Vector3 seat = new Vector3(Vehicle.SeatSide, 1.235f + SeatHeight, Vehicle.SeatStation - SeatBack);
             Vector3 sway = new Vector3(
                 -driver.Cornering * .004f, bounce, -driver.Acceleration * .005f
@@ -100,6 +107,15 @@ namespace SeoulDrive
             {
                 cockpit.UpdateAt(driver, Mode == View.Cabin);
             }
+
+            bool reversing = Mode == View.Cabin && driver.Reverse;
+
+            if (reversing && backup == null)
+            {
+                backup = cockpit.InstallCamera(car);
+            }
+
+            backup?.Show(reversing, driver.WheelAngle, driver.Rear);
 
             for (int i = 0; i < rear.Length; i++)
             {
@@ -132,7 +148,11 @@ namespace SeoulDrive
                 default:
                     float headPitch = Mode == View.Cabin ? 6.25f : 2.72f;
                     float lean = Mathf.Clamp(headYaw * .0017f, -.104f, .104f);
-                    var head = body * Quaternion.Euler(headPitch + pitch * .31f * Motion, headYaw, -roll * .24f * Motion);
+                    var head = body * Quaternion.Euler(
+                        headPitch + (pitch * .31f - driver.Pitch * .32f) * Motion,
+                        headYaw,
+                        -bank * .24f
+                    );
 
                     eye.fieldOfView = FieldOfView;
                     eye.transform.SetPositionAndRotation(pos + body * (seat + sway + Vector3.right * lean), head);
@@ -140,8 +160,29 @@ namespace SeoulDrive
             }
         }
 
+        internal void SubmitMirrorTrees(GroveDisplay trees)
+        {
+            if (RearCamera)
+            {
+                trees.DrawMirror(backup.View.Lens);
+            }
+
+            foreach (var mirror in rear)
+            {
+                if (mirror.Lens.enabled)
+                {
+                    trees.DrawMirror(mirror.Lens);
+                }
+            }
+        }
+
         public void RenderMirrors()
         {
+            if (RearCamera)
+            {
+                backup.View.Lens.Render();
+            }
+
             if (!Mirrors || Mode != View.Cabin)
             {
                 return;
@@ -155,6 +196,11 @@ namespace SeoulDrive
 
         public void RenderScheduledMirror()
         {
+            if (RearCamera)
+            {
+                backup.View.Lens.Render();
+            }
+
             foreach (var view in rear)
             {
                 if (view.Lens.enabled)
@@ -166,18 +212,11 @@ namespace SeoulDrive
 
         public void Dispose()
         {
+            backup?.View.Release();
+
             foreach (var view in rear)
             {
-                if (view.Lens)
-                {
-                    view.Lens.enabled = false;
-                    view.Lens.targetTexture = null;
-                }
-
-                if (view.Texture)
-                {
-                    view.Texture.Release();
-                }
+                view.Release();
             }
         }
     }
@@ -190,6 +229,20 @@ namespace SeoulDrive
         public Material Face { get; set; }
 
         bool showing = true;
+
+        internal void Release()
+        {
+            if (Lens)
+            {
+                Lens.enabled = false;
+                Lens.targetTexture = null;
+            }
+
+            if (Texture)
+            {
+                Texture.Release();
+            }
+        }
 
         public void Show(bool visible)
         {

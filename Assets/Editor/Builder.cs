@@ -13,6 +13,29 @@ namespace SeoulDrive.EditorTools
 {
     public static class Builder
     {
+        [MenuItem("Seoul Drive/Bake scenery")]
+        public static void Bake()
+        {
+            RouteBake.Write(DistrictNetwork.Load());
+            SceneryBake.Run();
+        }
+
+        [MenuItem("Seoul Drive/Measure simulation")]
+        public static void TimingTest()
+        {
+            TimingAudit.Run();
+        }
+
+        public static void FlowTest()
+        {
+            FlowAudit.Run(450, new[] { 3157 }, "flow");
+        }
+
+        public static void FlowStudy()
+        {
+            FlowAudit.Run(900, new[] { 3157, 7213, 1151 }, "flow-study");
+        }
+
         const string ScenePath = "Assets/Teheran.unity";
         const string PipelinePath = "Assets/Rendering/SeoulHD.asset";
 
@@ -26,6 +49,7 @@ namespace SeoulDrive.EditorTools
         public static void RouteTest()
         {
             RoutePilot.Run();
+            RoutePilot.TestFreeDrive();
         }
 
         [MenuItem("Seoul Drive/Test incidents on the full route")]
@@ -51,6 +75,18 @@ namespace SeoulDrive.EditorTools
             TrafficAudit.RunDensities();
         }
 
+        [MenuItem("Seoul Drive/Test free departures")]
+        public static void AmbientTest()
+        {
+            TrafficAudit.Departures();
+        }
+
+        public static void ExtendedTest()
+        {
+            SweepChecks.Run();
+            TrafficSweep.Run(TrafficSweep.Group.All, "unity");
+        }
+
         public static void JunctionTest()
         {
             TrafficAudit.JunctionTest();
@@ -66,9 +102,12 @@ namespace SeoulDrive.EditorTools
         {
             ConfigurePlayer();
             ConfigurePipeline();
+            LeafBake.Prepare();
             CreateMaterial("Street", "HDRP/Lit");
             CreateMaterial("Window", "HDRP/Lit");
+            CreateMaterial("ShopGlass", "HDRP/Lit");
             CreateMaterial("Grain", "HDRP/Lit", normal: true);
+            CreateMaterial("RoadDetail", "HDRP/Lit", normal: true);
             CreateMaterial("Foliage", "HDRP/Lit", cutout: true);
             CreateMaterial("Display", "HDRP/Unlit");
             CreateMaterial("Decal", "HDRP/Unlit", cutout: true);
@@ -85,7 +124,7 @@ namespace SeoulDrive.EditorTools
 
             PlayerSettings.companyName = "SeoulDrive";
             PlayerSettings.productName = "Seoul Drive";
-            PlayerSettings.bundleVersion = "0.1.0";
+            PlayerSettings.bundleVersion = "0.2.0";
             PlayerSettings.colorSpace = ColorSpace.Linear;
             PlayerSettings.fullScreenMode = FullScreenMode.FullScreenWindow;
             PlayerSettings.defaultIsNativeResolution = true;
@@ -221,10 +260,26 @@ namespace SeoulDrive.EditorTools
                 material.SetTexture("_NormalMap", texture);
             }
 
+            if (name == "RoadDetail")
+            {
+                // Keep the HDRP variant that the streamed street tiles use.
+                Surfaces.ConfigureRoadDetail(material, Resources.Load<Texture2D>("Surface/RoadNormal"));
+            }
+
             if (name == "Window")
             {
                 material.SetTexture("_BaseColorMap", Resources.Load<Texture2D>("Facades/Pane0"));
                 material.SetTexture("_MaskMap", Resources.Load<Texture2D>("Facades/Mask0"));
+                material.SetTexture("_EmissiveColorMap", Resources.Load<Texture2D>("Facades/Rooms0"));
+            }
+
+            if (name == "ShopGlass")
+            {
+                // Keep the emissive map variant for the generated shop windows.
+                var lobby = Resources.Load<Texture2D>("Facades/Lobby0");
+
+                material.SetTexture("_BaseColorMap", lobby);
+                material.SetTexture("_EmissiveColorMap", lobby);
             }
 
             if (cutout)
@@ -255,13 +310,32 @@ namespace SeoulDrive.EditorTools
         [MenuItem("Seoul Drive/Build Windows")]
         public static void Build()
         {
+            BuildPlayer("Build");
+        }
+
+        // Keep the open player and its streaming files intact while
+        // checking a new candidate from the same Unity project.
+        public static void Playtest()
+        {
+            BuildPlayer("Playtest");
+        }
+
+        static void BuildPlayer(string directory)
+        {
             Prepare();
-            Directory.CreateDirectory("Build");
+            Bake();
+
+            using (var atlas = ChartAtlas.Open(ChartAtlas.Source))
+            {
+                ChartChecks.ValidateSource(atlas);
+            }
+
+            Directory.CreateDirectory(directory);
 
             var options = new BuildPlayerOptions
             {
                 scenes = new[] { ScenePath },
-                locationPathName = "Build/SeoulDrive.exe",
+                locationPathName = Path.Combine(directory, "SeoulDrive.exe"),
                 target = BuildTarget.StandaloneWindows64,
                 options = BuildOptions.StrictMode,
             };
@@ -272,7 +346,19 @@ namespace SeoulDrive.EditorTools
                 throw new InvalidOperationException($"Build failed with {report.summary.totalErrors} errors.");
             }
 
-            Debug.Log($"Seoul Drive built: {report.summary.totalSize:N0} bytes");
+            string assets = Path.Combine(directory, "SeoulDrive_Data/StreamingAssets");
+
+            SceneryBake.Install(Path.Combine(assets, SceneryCatalog.FileName));
+            File.Copy(SurfaceBake.Output, Path.Combine(assets, SurfaceTiles.FileName), true);
+            File.Copy(RouteBake.Output, Path.Combine(assets, RouteAtlas.FileName), true);
+            File.Copy(ChartAtlas.Source, Path.Combine(assets, ChartAtlas.FileName), true);
+            File.Copy(BlockBake.Output, Path.Combine(assets, BlockAtlas.FileName), true);
+            File.Copy(MarkingBake.Output, Path.Combine(assets, RoadMarkings.FileName), true);
+
+            File.Copy("Docs/Credits.txt", Path.Combine(directory, "Credits.txt"), true);
+            File.Copy("Docs/Pretendard-OFL.txt", Path.Combine(directory, "Pretendard-OFL.txt"), true);
+
+            Debug.Log($"Seoul Drive built: {report.summary.totalSize:N0} bytes plus scenery, physics and routing tiles");
         }
     }
 
@@ -281,6 +367,20 @@ namespace SeoulDrive.EditorTools
         void OnPreprocessTexture()
         {
             var importer = (TextureImporter)assetImporter;
+
+            if (assetPath == "Assets/Resources/Models/StreetLife.png")
+            {
+                importer.maxTextureSize = 4096;
+                importer.alphaIsTransparency = true;
+                importer.mipmapEnabled = true;
+                importer.mipMapsPreserveCoverage = true;
+                importer.alphaTestReferenceValue = .42f;
+                importer.wrapMode = TextureWrapMode.Clamp;
+                importer.anisoLevel = 4;
+                importer.textureCompression = TextureImporterCompression.CompressedHQ;
+
+                return;
+            }
 
             if (assetPath.StartsWith("Assets/Resources/Route/", StringComparison.Ordinal))
             {
@@ -320,7 +420,8 @@ namespace SeoulDrive.EditorTools
             importer.mipmapEnabled = true;
             importer.anisoLevel = 8;
             importer.textureCompression = TextureImporterCompression.CompressedHQ;
-            importer.alphaIsTransparency = assetPath.EndsWith("/Leaf.png", StringComparison.Ordinal);
+            importer.alphaIsTransparency = assetPath.EndsWith("/Leaf.png", StringComparison.Ordinal) ||
+                assetPath == LeafBake.PathName;
 
             if (assetPath.EndsWith("Normal.jpg", StringComparison.Ordinal))
             {

@@ -1,44 +1,42 @@
-# 서울 주행 연습의 도로와 자료
+# 도로·교통 자료와 적용 범위
 
-테헤란로 강남역 동쪽부터 포스코사거리 방면, 선릉역 남쪽의 선릉로·역삼로·언주로 한 블록이 주행 범위다. 동서 방향 두 코스는 같은 도로를 반대 방향에서 달린다. 개별 숫자는 2026년 12월 14일 작업본의 추출 결과다.
+2026-12-16 기준. 이번 실행판은 강남역·역삼역·선릉역 주변 2,056 × 3,500m 구역을 다룬다. 출발지 8곳과 그 사이의 교차로·골목을 연결했다. 지도·신호·교통은 여러 시점의 관측을 조합했다. 실제 도로와의 차이는 [교통 비교](Traffic.md), [골목 정차](CurbActivity.md), [확장 구조](Architecture.md)에 기록했다. 원자료의 파일 크기와 SHA-256은 [입력 목록](SourceFiles.csv)을 참조한다.
 
-## 서울특별시 열린데이터광장
+## 서울특별시 시설물과 높이
 
-| 사용 자료 | 적용한 내용과 한계 |
-|---|---|
-| [차선 OA-15537](https://data.seoul.go.kr/dataList/OA-15537/S/1/datasetView.do) | A058_L 선형을 도로 범위에서 잘라 1,066조각을 만들었다. SHP 압축 파일 내부 날짜는 2021-08-09다. 2026-12-01 CSV의 관리 번호와 대분류·세분류가 일치하는 조각은 1,018개다. 나머지 48개에도 기존 형상을 사용했다. |
-| [교차로 OA-15534](https://data.seoul.go.kr/dataList/OA-15534/S/1/datasetView.do) · [신호등 OA-15546](https://data.seoul.go.kr/dataList/OA-15546/S/1/datasetView.do) | 교차로 후보 25건, 부착대 선형 179건을 추출했다. 시뮬레이션은 16개 신호 지점의 48개 진입 방향을 제어한다. 47개 진입 방향은 차선 자료의 정지선에 맞췄으며 1개는 위치를 가정했다. |
-| [방향표시 OA-15536](https://data.seoul.go.kr/dataList/OA-15536/S/1/datasetView.do) · [노면 문자 OA-15535](https://data.seoul.go.kr/dataList/OA-15535/S/1/datasetView.do) | 방향표시 607건, 문자 지점 244건을 추출했다. 방향표시 SHP 내부 날짜는 2026-09-17이다. |
-| [횡단보도 OA-15554](https://data.seoul.go.kr/dataList/OA-15554/S/1/datasetView.do) · [횡단보도예고 OA-15542](https://data.seoul.go.kr/dataList/OA-15542/S/1/datasetView.do) | 횡단보도 99조각, 마름모 후보 216건을 추출했다. 횡단보도 A004_A 파일 내부 날짜는 2021-08-09다. |
-| [안전지대 OA-15533](https://data.seoul.go.kr/dataList/OA-15533/S/1/datasetView.do) · [안전표지 OA-15540](https://data.seoul.go.kr/dataList/OA-15540/S/1/datasetView.do) | 안전지대 59조각과 표지 후보 574건을 추출했다. |
-| [경사도·표고점 OA-22241](https://data.seoul.go.kr/dataList/OA-22241/F/1/datasetView.do) | N3P_F002 표고점 두 묶음에서 도로에 가까운 점들을 골라 종단을 보간했다. 파일 내부 날짜는 2025-03-18과 2022-06-03이다. |
-
-표시한 파일 날짜는 현지 측량일과 다를 수 있다. 관리 번호와 분류의 일치는 현재 위치의 정확도를 보증하지 않는다. 위 건수는 가공된 데이터의 항목 수다. 화면에는 방향, 공간, 가시성에 맞춰 일부만 배치했고 신호를 볼 수 있도록 보조 신호등을 추가한 곳도 있다.
-
-### 좌표와 높이
+[차선 OA-15537](https://data.seoul.go.kr/dataList/OA-15537/S/1/datasetView.do) · [교차로 OA-15534](https://data.seoul.go.kr/dataList/OA-15534/S/1/datasetView.do) · [신호등 OA-15546](https://data.seoul.go.kr/dataList/OA-15546/S/1/datasetView.do) · [방향표시 OA-15536](https://data.seoul.go.kr/dataList/OA-15536/S/1/datasetView.do) · [노면 문자 OA-15535](https://data.seoul.go.kr/dataList/OA-15535/S/1/datasetView.do) · [횡단보도 OA-15554](https://data.seoul.go.kr/dataList/OA-15554/S/1/datasetView.do) · [횡단보도예고 OA-15542](https://data.seoul.go.kr/dataList/OA-15542/S/1/datasetView.do) · [안전지대 OA-15533](https://data.seoul.go.kr/dataList/OA-15533/S/1/datasetView.do) · [안전표지 OA-15540](https://data.seoul.go.kr/dataList/OA-15540/S/1/datasetView.do) · [경사도·표고점 OA-22241](https://data.seoul.go.kr/dataList/OA-22241/F/1/datasetView.do) · [가로수](https://data.seoul.go.kr/dataList/OA-22904/S/1/datasetView.do) · [건축물](https://data.seoul.go.kr/dataList/OA-22424/S/1/datasetView.do).
 
 - 단위는 미터다. EPSG 5186 평면에서 강남역 부근 (202447.37, 544280.35)을 원점으로 놓고 선릉역 부근 (204330.78, 545007.44) 방향을 +Z로 돌렸다. 동쪽으로 주행할 때 오른쪽이 +X, 높이가 +Y다.
-- 표고점은 EPSG 5174에서 5186으로 변환했다. 주도로와 순환로 세 변의 표본은 Elevation.json에 들어 있다. 높이 격자는 4m 간격이며 오르내리막의 중력 성분이 가속과 제동에 반영된다. 횡단 경사, 빗물받이와 작은 요철은 개별 실측하지 않았다.
-- 차선을 따라 주행할 때 좌우 선까지의 거리를 사용한다. 선이 끊어지거나 갈라지는 구간의 주행 중심과 도로 폭, 연석, 중앙분리대, 회전 궤적은 모델링한 값이다. 교차로 신호 시간, 비보호 판단, 차량 수, 제한속도 구간과 표시 규칙은 연습용이다. 교통 관제 장치 또는 실시간 교통 자료와 연결하지 않는다.
+- 차선과 도색의 선형을 자르고 연결해 14,382개 조각을 렌더링한다. 도색이 끊기거나 교차로 안에서 진행 방향이 갈라지는 구간은 차선 사이와 연결 차로를 보간한다. 연석, 중앙분리대, 차로 중심과 표지는 추정한 곳이 있다. 도로 소스의 기준 시점이 달라 현행 표시와 차이가 날 수 있다.
+- 표고점은 EPSG 5174에서 5186으로 변환했다. 주도로와 순환로 표본은 [Elevation.json](Elevation.json)에 있다. 골목을 포함한 노면 높이와 [경사](Gradients.csv)를 구동·제동과 차체 기울기에 쓴다. [방지턱](Humps.csv)과 [포장 변경](Resurfacing.csv)도 별도로 다룬다. 작은 요철과 차로마다의 횡단 경사는 추정이다.
+- [주차 자료](Kerb.md), [조명과 야간 배치](Lighting.md), [건물 대조](BuildingRegister.csv), [상가 구성](TenantMix.csv)에서 개별 근거를 확인할 수 있다. 건물의 외장재와 저층 상가·간판은 절차적으로 생성했다.
 
-### 차량 배치와 신호 연습
-
-- 선릉로와 역삼로 등의 통과 차로가 분기하는 구간은 여러 단면에서 도색 사이의 중간 위치를 골라 연결했다. 그 위치를 기준으로 주변 차량이 차선에 맞춰 움직인다. 짧은 끊김, 교차로 안이나 도색의 방향이 애매한 곳은 보간한다. 주행 중 운전자에게 자동으로 조향을 가하는 기능은 없다.
-- 선릉역 순환 코스는 [경찰청 우회전 안내](https://www.police.go.kr/user/bbs/BD_selectBbs.do?q_bbsCode=1007&q_bbscttSn=20260423182115036)를 참고했다. 직진 적색에서 정차한 뒤 교차로에 들어가면 실제 진행 방향이 우회전인지 확인한다. 횡단보도와 정지선의 위치 판정, 정차 인식에 쓰는 0.42초는 이 연습 환경에서 정한 기준이다. 우회전 전용 신호와 모든 보행자 보호 의무를 개별 재현하지 않는다.
-
-## 건물, 정류장, 역 출입구
+## 건물과 길
 
 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) · [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). [Geofabrik 대한민국 추출 자료](https://download.geofabrik.de/asia/south-korea.html)에서 2026-12-13 자료를 사용했다. 이 작업에 쓴 korea.osm.pbf의 MD5는 ec9588ee22bb78661270b4f6c1c5daac이다.
 
-- City.json은 구역 안의 OSM 건물 외곽선과 건물명, 높이·층수, 정류장 및 역 출입구를 필터링하고 로컬 좌표로 바꾼 데이터다. 도로에서 325m 안쪽에 남긴 외곽선 4,549개 중 720개에 높이, 896개에 높이 또는 층수 태그가 있다. 35m 안쪽은 604개 중 330개에 높이 또는 층수가 있다. 나머지 높이와 건물의 창문, 저층 상점, 간판 외관은 추정·생성했다.
-- 정류장 54곳과 지하철 출입구 28곳을 추출했다. 실제 노선별 버스 운행표를 사용하지 않는다. Walkways.json은 도로 가장자리에서 건물과 출입구 등을 제외한 보행자 이동 경로 83개다.
-- 가공한 데이터베이스 City.json과 Walkways.json을 ODbL 1.0으로 제공한다. 실행판은 DataNotes, 소스는 Assets/Resources/Route에 원문 JSON을 담았다. 가공 과정은 Tools/buildings.py와 Tools/sidewalks.py에 있다.
+- 도로와 건물, 역 출입구, 정류장을 골라 구역 좌표계로 바꾸고 차선과 보행 경로, 주차 접근 구간에 맞췄다. 실제 주차 가능 여부와 출입 제한은 다를 수 있다. 소스의 `Assets/Editor/GeometrySource`에 City.json, Walkways.json, District.json, Blocks.json을, `Assets/Resources/Route`에 Neighborhood.json, Parking.json을 둔다. 이 가공 데이터베이스를 ODbL 1.0으로 제공하며 Windows 압축판에는 `DataNotes` 폴더에 동일한 JSON을 넣었다.
+- [TOPIS 관측량과 C-ITS 신호 이력](Traffic.md)을 사용했다. [서울시 교통량 조사 지점 사진](https://news.seoul.go.kr/traffic/files/2012/02/69d34047ac4672.03505363.pdf#page=157), 카카오맵의 [선릉역 앞](https://map.kakao.com/link/map/선릉역앞,37.504600,127.049224)과 [역삼역 서쪽](https://map.kakao.com/link/map/역삼역%20서측,37.5005885,127.0362924) 거리 모습, [도로 주행 영상](https://www.youtube.com/watch?v=1H4dkZXuCmQ&t=1222s)은 배치와 인상을 대조하는 참고 자료다. 원본 지도·사진·영상을 실행판에 넣지 않았다. 내비게이션 서비스의 실시간 교통망과 연결하지 않는다.
+
+## 가공 순서
+
+일반 Unity 빌드에는 이번에 가공한 파일이 포함돼 있다. 구역을 바꿀 때에는 원자료를 별도로 준비해야 한다. 다음은 도구 간 의존 관계다. 동일한 원자료 없이 전체를 자동으로 재생성하는 명령은 제공하지 않는다.
+
+1. `Tools/region.py`의 좌표 범위와 `corridor.py`의 축을 정하고 시설물, 높이와 OSM 도로를 자른다. `district.py`, `buildings.py`, `sidewalks.py`로 도로·건물·보행 공간을 맞춘다.
+2. `make_map.py`와 `navigator.py`로 노면과 경로 색인을 만들고 `lanes.py`, `blocks.py`와 `curb_activity.py`에서 차로와 정차 지점을 검사한다. `commute.py`, `signal_history.py`, `signal_programs.py`에서 시간대별 수요와 신호를 가공한다.
+3. 차량과 보행자 편집본은 `Models/SeoulFleet.blend`와 `Models/StreetLife.blend`에 있다. Unity의 Test와 Build는 가공된 배경과 게임용 차량 메시를 읽는다. [빌드와 검증](Validation.md)을 참조한다.
+
+## 제작 재료와 소리
+
+차량과 이륜차는 Blender에서 제작했다. 사람은 [MPFB 라이선스](https://github.com/makehumancommunity/mpfb2/blob/master/LICENSE.md)와 [MakeHuman 기본 자산](https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html)을 참고해 제작했다. 가솔린과 디젤 소리는 [Ciric와 Milivojčević의 엔진 녹음](https://doi.org/10.5281/zenodo.18777405)을 필터링하고 재표본화해 재생 속도와 음량을 조절한다. 원본 파일명과 CC BY 4.0 저작자 표시는 [Credits.txt](Credits.txt)에 있다.
 
 ## 표면 재질과 글꼴
 
 - [Poly Haven CC0](https://polyhaven.com/license)에서 [asphalt_floor](https://polyhaven.com/a/asphalt_floor), [asphalt_02](https://polyhaven.com/a/asphalt_02), [pavement_03](https://polyhaven.com/a/pavement_03), [concrete_wall_004](https://polyhaven.com/a/concrete_wall_004), [bark_willow_02](https://polyhaven.com/a/bark_willow_02), [tree_small_02](https://polyhaven.com/a/tree_small_02)의 잎 텍스처, [kloppenheim_03](https://polyhaven.com/a/kloppenheim_03) 환경광을 사용했다.
 - [Pretendard 1.3.9](https://github.com/orioncactus/pretendard/tree/v1.3.9) Regular와 Bold 및 도로용 글리프 아틀라스를 사용했다. SIL Open Font License 1.1 전문은 Pretendard-OFL.txt에 있다.
 - 비교 참고용으로 [서울연구원 테헤란로 기록](https://data.si.re.kr/photo/06A07511Db22000), [강남구 사진기록](https://www.gangnam.go.kr/board/photoarchives/5973/view.do?mid=pressroom03)을 확인했다. 원본 사진은 실행 파일에 넣지 않았다.
+
+추가 하늘 환경에는 Poly Haven의 [Qwantani Dawn](https://polyhaven.com/a/qwantani_dawn_puresky), [Dusk](https://polyhaven.com/a/qwantani_dusk_1_puresky), [Sunset](https://polyhaven.com/a/qwantani_sunset_puresky)을 사용했다.
 
 ## 휠
 

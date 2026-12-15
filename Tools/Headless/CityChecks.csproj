@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Optimize>true</Optimize>
+    <NoWarn>CS0649</NoWarn>
+    <NuGetAudit>false</NuGetAudit>
+    <UseAppHost>false</UseAppHost>
+    <UseSharedCompilation>false</UseSharedCompilation>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(EditorData)/Managed/UnityEngine/UnityEngine.CoreModule.dll</HintPath>
+    </Reference>
+
+    <Compile Include="../../Assets/Scripts/Map/*.cs" />
+    <Compile Include="../../Assets/Scripts/Input/WheelSetup.cs" />
+    <Compile Include="../../Assets/Scripts/Driving/*.cs" Exclude="../../Assets/Scripts/Driving/Soundscape.cs" />
+    <Compile Include="../../Assets/Editor/RouteBake*.cs" />
+    <Compile Include="../../Assets/Editor/TrafficAudit.cs" />
+    <Compile Include="../../Assets/Editor/TrafficSweep.cs" />
+    <Compile Include="../../Assets/Editor/SweepChecks.cs" />
+  </ItemGroup>
+</Project>

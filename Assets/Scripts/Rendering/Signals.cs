@@ -1,102 +1,32 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
 namespace SeoulDrive
 {
-    public sealed class Signals
+    // Bake fixed hardware into scenery. Only the editor reads the raw arm survey.
+    internal sealed class Signals
     {
-        sealed class LightGroup
-        {
-            public readonly Geometry[] faces = { new Geometry(), new Geometry(), new Geometry(), new Geometry() };
-            public readonly MeshRenderer[] lamps = new MeshRenderer[4];
-            public readonly Junction node;
-            public readonly bool alongX;
-            public readonly bool pedestrian;
-            int shown = -1;
-
-            public LightGroup(Junction node, bool alongX, bool pedestrian)
-            {
-                this.node = node;
-                this.alongX = alongX;
-                this.pedestrian = pedestrian;
-            }
-
-            public void Install(Transform root)
-            {
-                for (int i = 0; i < faces.Length; i++)
-                {
-                    lamps[i] = faces[i].Finish($"{node.name} {(LightState)i}", root, false);
-                    faces[i] = null;
-                }
-            }
-
-            public void UpdateAt(float time)
-            {
-                var state = node.State(alongX, time);
-
-                if (pedestrian)
-                {
-                    float fraction = node.WalkFraction(alongX, time);
-
-                    state = fraction >= 0 && fraction <= 1 ? LightState.Green : LightState.Red;
-                }
-
-                if (shown == (int)state)
-                {
-                    return;
-                }
-
-                shown = (int)state;
-
-                for (int i = 0; i < lamps.Length; i++)
-                {
-                    if (lamps[i])
-                    {
-                        lamps[i].enabled = i == shown;
-                    }
-                }
-            }
-        }
-
         readonly Ground ground;
         readonly Surfaces mats;
         readonly Junctions network;
-        readonly List<LightGroup> groups = new List<LightGroup>();
+        readonly Action<LampStamp> emit;
         readonly Tiles hardware = new Tiles(90);
-        readonly List<Vector2> bases = new List<Vector2>();
-        readonly Material casing, inactive, red, amber, green;
+        readonly FacilityIndex<Vector2> bases = new FacilityIndex<Vector2>(8);
+        readonly Material casing, inactive;
         readonly HashSet<StopGate> visible = new HashSet<StopGate>();
 
-        public Signals(Ground ground, Junctions network, Surfaces mats)
+        internal Signals(Ground ground, Junctions network, Surfaces mats, Action<LampStamp> emit)
         {
             this.ground = ground;
             this.network = network;
             this.mats = mats;
             casing = mats.Lit(0x171b1b, .35f);
             inactive = mats.Lit(0x242927, .21f, .15f);
-            red = mats.Glow(0xff0902, 2.55f);
-            amber = mats.Glow(0xff9000, 2.25f);
-            green = mats.Glow(0x00e555, 2.15f);
+            this.emit = emit;
         }
 
-        LightGroup Group(Junction node, bool alongX, bool pedestrian = false)
-        {
-            foreach (var set in groups)
-            {
-                if (set.node == node && set.alongX == alongX && set.pedestrian == pedestrian)
-                {
-                    return set;
-                }
-            }
-
-            var group = new LightGroup(node, alongX, pedestrian);
-
-            groups.Add(group);
-
-            return group;
-        }
-
-        public void Build(Transform root)
+        internal void Build(Transform root, Streetscape survey, KerbPlan kerbs, IScenerySink output = null)
         {
             foreach (var item in ground.Road.markers)
             {
@@ -121,7 +51,7 @@ namespace SeoulDrive
                     continue;
                 }
 
-                Arm(node, start, end, item.k, item.count, item.back, item.reverse);
+                Arm(node, start, end, kerbs.Support(item), item.k, item.count, item.back, item.reverse);
             }
 
             // Keep a head in view for a driver waiting at the line when the survey
@@ -152,7 +82,9 @@ namespace SeoulDrive
 
                 var end = basePoint - gate.right * Mathf.Min(20, gate.Offset(basePoint) + gate.halfWidth * .5f);
 
-                Arm(gate.node, basePoint, end, gate.node.protectedLeft && !gate.alongX ? 3 : 2,
+                var footing = kerbs.FitSupport(basePoint, gate.right, .75f);
+
+                Arm(gate.node, basePoint, end, footing, gate.HasArrow ? 3 : 2,
                     gate.halfWidth > 5 ? 2 : 1, 0, 0);
                 added++;
             }
@@ -164,31 +96,41 @@ namespace SeoulDrive
             {
                 if (item.layer == "arm" && item.k == 7)
                 {
-                    PedestrianHead(item);
+                    PedestrianHead(item.Position, kerbs.Support(item));
                 }
             }
 
-            hardware.Finish("교통 신호기", root);
+            int extras = 0;
 
-            foreach (var group in groups)
+            for (int i = 0; i < survey.walkSignals.Length; i++)
             {
-                group.Install(root);
+                if (PedestrianHead(survey.walkSignals[i].Position, kerbs.walkSupports[i]))
+                {
+                    extras++;
+                }
             }
 
-            UpdateAt(0);
+            Debug.Log($"Seoul Drive walk signals from the supplementary survey {extras}");
+
+            if (visible.Count != network.Gates.Count)
+            {
+                throw new InvalidOperationException("교차로 정지선 앞에 보이는 신호기가 없습니다.");
+            }
+
+            hardware.Finish("교통 신호기", root, output: output, kind: SceneryKind.Roadside);
         }
 
-        void Pole(Vector2 point, float height, float radius)
+        Vector2 Pole(Vector2 point, float height, float radius)
         {
-            foreach (var existing in bases)
+            foreach (var existing in bases.At(point))
             {
                 if ((point - existing).sqrMagnitude < .48f)
                 {
-                    return;
+                    return existing;
                 }
             }
 
-            bases.Add(point);
+            bases.Add(point, point, point, .7f);
             var g = hardware.At(point);
             Vector3 foot = ground.At(point);
             Vector3 up = Vector3.up;
@@ -196,31 +138,65 @@ namespace SeoulDrive
             g.Tube(mats.post, foot, foot + up * height, radius, 9, radius * .75f);
             g.Tube(mats.charcoal, foot, foot + up * .63f, radius * 1.53f, 8, radius * 1.24f);
             g.Tube(mats.yellow, foot + up * .72f, foot + up * .82f, radius * 1.05f, 8);
+
+            return point;
         }
 
-        void Arm(Junction node, Vector2 start, Vector2 end, int kind, int number, int back, int reverse)
+        void Arm(
+            Junction node, Vector2 start, Vector2 end, Vector2 footing,
+            int kind, int number, int back, int reverse)
         {
             var g = hardware.At(start);
             Vector2 span = end - start;
             Vector2 direction = span.normalized;
             Vector2 facing = -Plan.Right(direction);
-            float baseY = ground.Height(start) + 5.94f;
+            float baseY = Mathf.Max(ground.Height(start), ground.Height(end)) + 5.94f;
             Vector3 p = Plan.InSpace(start, baseY);
             Vector3 q = Plan.InSpace(end, baseY);
             Vector3 up = Vector3.up;
-            bool alongX = Mathf.Abs(facing.x) > .7f;
-            var group = Group(node, alongX);
-
-            Pole(start, 6.67f, .114f);
-            g.Tube(mats.post, p, q, .086f, 8, .055f);
-            g.Tube(mats.post, p + up * .56f, Vector3.Lerp(p, q, .49f), .033f, 6, .024f);
-
-            if (span.magnitude > 8)
-            {
-                g.Tube(mats.charcoal, p + up * .66f, Vector3.Lerp(p, q, .88f), .014f, 5, .012f);
-            }
+            int index = SignalProgram.Approach(-facing);
+            bool alongX = index >= 2;
+            bool hasRear = reverse > 0 && (back == 2 || back == 3);
+            bool arrow = node.HasTurnLens(index);
+            bool rearArrow = hasRear && node.HasTurnLens(index ^ 1);
+            bool four = kind == 3 || arrow || rearArrow || back == 3;
 
             int heads = Mathf.Clamp(number, 1, span.magnitude >= 8 ? 3 : 2);
+            float first = heads == 1 ? .84f : .32f;
+            float last = heads == 1 ? .84f : .934f;
+            Vector2 support = Pole(footing, 6.67f, .114f);
+            float y = ground.Height(support) + 5.94f;
+            Vector3 top = Plan.InSpace(support, y);
+            bool reversed = Vector2.Dot(support - start, direction) > span.magnitude * .5f;
+            Vector3 joint = Vector3.Lerp(p, q, reversed ? last : first);
+            Vector3 endOfBar = reversed
+                ? Vector3.Lerp(p, q, first) - Plan.InSpace(direction) * .64f
+                : q;
+
+            // Moving the footing must not move the signal above the lane.
+            // Join the cantilever to the nearest hanger, then run the main
+            // beam through every hanger on the surveyed axis.
+            float reach = Vector3.Distance(top, joint);
+            float bar = Vector3.Distance(joint, endOfBar);
+
+            if (reach > .04f)
+            {
+                g.Tube(mats.post, top, joint, .098f, 9, .079f);
+            }
+
+            if (bar > .04f)
+            {
+                g.Tube(mats.post, joint, endOfBar, .08f, 8, .055f);
+            }
+
+            var brace = reach > bar ? Vector3.Lerp(top, joint, .58f) : Vector3.Lerp(joint, endOfBar, .35f);
+
+            g.Tube(mats.post, top + up * .56f, brace, .033f, 6, .024f);
+
+            if (reach + bar > 8)
+            {
+                g.Tube(mats.charcoal, top + up * .66f, Vector3.Lerp(joint, endOfBar, .88f), .014f, 5, .012f);
+            }
 
             for (int i = 0; i < heads; i++)
             {
@@ -228,15 +204,15 @@ namespace SeoulDrive
                 Vector3 center = Vector3.Lerp(p, q, distance) - up * .39f;
 
                 g.Box(mats.post, center + up * .26f, new Vector3(.085f, .34f, .085f));
-                Head(g, group, center, facing, kind == 3, true);
+                Head(g, node, index, center, facing, four, true);
 
-                if ((back == 2 || back == 3) && i < reverse)
+                if (hasRear && i < reverse)
                 {
-                    Head(g, group, center, -facing, back == 3, false);
+                    Head(g, node, index ^ 1, center, -facing, four, false);
                 }
             }
 
-            foreach (var gate in network.Gates)
+            foreach (var gate in node.Gates)
             {
                 if (gate.node != node || gate.alongX != alongX)
                 {
@@ -256,7 +232,9 @@ namespace SeoulDrive
             }
         }
 
-        void Head(Geometry g, LightGroup set, Vector3 center, Vector2 face, bool four, bool shell)
+        void Head(
+            Geometry g, Junction node, int approach, Vector3 center,
+            Vector2 face, bool four, bool shell)
         {
             var normal = Plan.InSpace(face);
             var rotation = Quaternion.LookRotation(normal);
@@ -272,99 +250,74 @@ namespace SeoulDrive
             for (int i = 0; i < lamps; i++)
             {
                 Vector3 p = center + right * ((i - (lamps - 1) * .5f) * .41f) + normal * .122f;
-                bool turn = four && i == 2;
-                LightState state = i == 0 ? LightState.Red : i == 1 ? LightState.Yellow : LightState.Green;
-                Material lamp = i == 0 ? red : i == 1 ? amber : green;
 
                 g.Disk(inactive, p, normal, .16f, 16);
                 g.Box(casing, p + Vector3.up * .18f + normal * .092f, new Vector3(.36f, .032f, .205f), rotation);
-
-                p += normal * .012f;
-
-                if (turn)
-                {
-                    var arrow = set.faces[(int)LightState.Left];
-
-                    arrow.Panel(green, p, right * .26f, Vector3.up * .062f, normal);
-                    arrow.Face(green, p - right * .165f, p + Vector3.up * .124f,
-                        p - Vector3.up * .124f, normal);
-                }
-                else
-                {
-                    set.faces[(int)state].Disk(lamp, p, normal, .159f, 20);
-                }
-
-                if (i == 0)
-                {
-                    set.faces[(int)LightState.Left].Disk(red, p, normal, .159f, 20);
-                }
             }
+
+            emit(new LampStamp(node, approach, center + normal * .134f, normal, lamps));
         }
 
-        void PedestrianHead(StreetObject item)
+        bool PedestrianHead(Vector2 point, Vector2 footing)
         {
-            var node = network.Closest(item.Position);
-            float nearest = 9;
-            Vector2 face = Vector2.zero;
-
-            if (node == null)
+            if ((footing - point).sqrMagnitude > 6.5f * 6.5f)
             {
-                return;
+                return false;
             }
 
-            foreach (Walk crossing in ground.Road.walks)
+            float nearest = 9;
+            Vector2 face = Vector2.zero;
+            Walk zebra = null;
+
+            foreach (Walk crossing in network.Crossings.At(point))
             {
                 var a = crossing.a.Position;
                 var b = crossing.b.Position;
-                float first = Vector2.Distance(a, item.Position);
-                float second = Vector2.Distance(b, item.Position);
+                float first = Vector2.Distance(a, point);
+                float second = Vector2.Distance(b, point);
                 float distance = Mathf.Min(first, second);
 
                 if (distance < nearest)
                 {
                     nearest = distance;
+                    zebra = crossing;
                     face = (first < second ? b - a : a - b).normalized;
                 }
             }
 
-            if (face == Vector2.zero)
+            if (zebra == null || face == Vector2.zero)
             {
-                return;
+                return false;
             }
 
-            var g = hardware.At(item.Position);
-            var normal = Plan.InSpace(face);
-            var p = ground.At(item.Position, 2.65f) + normal * .185f;
-            var rotation = Quaternion.LookRotation(normal);
-            var set = Group(node, Mathf.Abs(face.x) > .7f, true);
+            var aEnd = zebra.a.Position;
+            var bEnd = zebra.b.Position;
+            var node = network.Closest((aEnd + bEnd) * .5f, 42);
 
-            Pole(item.Position, 3.25f, .063f);
+            if (node == null)
+            {
+                return false;
+            }
+
+            int index = node.Crossing(aEnd, bEnd);
+
+            if (node.Approach(index).walk.Length == 0)
+            {
+                return false;
+            }
+
+            point = Pole(footing, 3.25f, .063f);
+
+            var g = hardware.At(point);
+            var normal = Plan.InSpace(face);
+            var p = ground.At(point, 2.65f) + normal * .185f;
+            var rotation = Quaternion.LookRotation(normal);
+
             g.Box(casing, p, new Vector3(.39f, .8f, .187f), rotation);
 
-            for (int i = 0; i < 2; i++)
-            {
-                Vector3 head = p + normal * .103f + Vector3.up * (.188f - i * .376f);
-                var body = set.faces[i];
-                var side = Vector3.Cross(normal, Vector3.up);
-                var color = i == 0 ? red : green;
+            emit(new LampStamp(node, index, p + normal * .103f, normal, 2));
 
-                body.Disk(color, head + Vector3.up * .098f, normal, .038f, 9);
-                body.Panel(color, head, side * .065f, Vector3.up * .113f, normal);
-
-                for (int j = -1; j <= 1; j += 2)
-                {
-                    body.Beam(color, head - Vector3.up * .035f, head - Vector3.up * .127f
-                        + side * (j * (i == 0 ? .022f : .068f)), .022f, .025f);
-                }
-            }
-        }
-
-        public void UpdateAt(float time)
-        {
-            foreach (var group in groups)
-            {
-                group.UpdateAt(time);
-            }
+            return true;
         }
     }
 }

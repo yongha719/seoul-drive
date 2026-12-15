@@ -20,12 +20,16 @@ namespace SeoulDrive
                 "가속 페달을 놓고 브레이크만 확실히 밟은 채로 확인하세요.",
                 "막대가 각각 따로 움직이는지 확인한 뒤 휠을 중앙에 맞추고 두 페달을 놓으세요.",
             };
-            static readonly string[] BindTitles = { "좌 지시등", "우 지시등", "왼쪽 보기", "오른쪽 보기", "확인", "복귀" };
+            static readonly string[] BindTitles =
+            {
+                "좌 지시등", "우 지시등", "왼쪽 보기", "오른쪽 보기",
+                "확인", "복귀", "주행 / 후진", "비상등",
+            };
             readonly Image[] raw = new Image[8];
             readonly Text[] rawText = new Text[8];
             readonly Image[] levels = new Image[3];
             readonly Text[] live = new Text[3];
-            readonly Text[] assign = new Text[6];
+            readonly Text[] assign = new Text[BindTitles.Length];
             readonly Text[] adjustment = new Text[4];
             Text deviceName, stage, instruction, wizardError, next, choose, ffb;
             bool calibrating;
@@ -84,7 +88,7 @@ namespace SeoulDrive
                 for (int i = 0; i < settings.Length; i++)
                 {
                     int index = i;
-                    int y = 188 + i * 55;
+                    int y = 185 + i * 51;
 
                     Label(wheelPage, settings[i], 433, y, 165, 43, 18, White, true);
                     Button(wheelPage, 611, y, 43, 43, "−", () => Adjust(index, -1), Border, White, 22);
@@ -92,13 +96,13 @@ namespace SeoulDrive
                     Button(wheelPage, 786, y, 43, 43, "+", () => Adjust(index, 1), Border, White, 21);
                 }
 
-                Label(wheelPage, "휠 버튼 지정", 433, 418, 385, 30, 18, White, true);
+                Label(wheelPage, "휠 버튼 지정", 433, 392, 385, 30, 18, White, true);
 
                 for (int i = 0; i < assign.Length; i++)
                 {
                     int index = i;
                     int x = 433 + (i % 2) * 204;
-                    int y = 457 + (i / 2) * 52;
+                    int y = 425 + (i / 2) * 48;
                     var key = Button(wheelPage, x, y, 192, 44, "", () => Bind(index));
 
                     Label(key.transform, BindTitles[i], 12, 0, 102, 44, 16, Hint, true);
@@ -250,7 +254,9 @@ namespace SeoulDrive
                     2 => p.lookLeft,
                     3 => p.lookRight,
                     4 => p.confirm,
-                    _ => p.reset,
+                    5 => p.reset,
+                    6 => p.shift,
+                    _ => p.hazards,
                 };
             }
 
@@ -275,6 +281,12 @@ namespace SeoulDrive
                         break;
                     case 5:
                         p.reset = value;
+                        break;
+                    case 6:
+                        p.shift = value;
+                        break;
+                    case 7:
+                        p.hazards = value;
                         break;
                 }
             }
